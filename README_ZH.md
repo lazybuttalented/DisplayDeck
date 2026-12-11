@@ -117,7 +117,23 @@ DisplayDeck.exe --minimized
 dotnet build DisplayDeck.csproj -c Release
 ```
 
-编译产物位于 `bin\Release\net9.0-windows\DisplayDeck.exe`。也可以直接用 Visual Studio 2022 / JetBrains Rider 打开 `DisplayDeck.sln`。
+编译产物位于 `bin\Release\net9.0-windows\`（框架依赖版，复制到其他电脑需保留整个目录并安装 .NET 9 Desktop Runtime）。也可以直接用 Visual Studio 2022 / JetBrains Rider 打开 `DisplayDeck.sln`。
+
+### 打包免安装独立单文件（便携版）
+
+如需打包成单个 `DisplayDeck.exe`，直接复制到其他 Windows 10/11 (x64) 电脑免安装运行（无需预装 .NET）：
+
+```powershell
+dotnet publish DisplayDeck.csproj -c Release -r win-x64 --self-contained true `
+  -p:PublishSingleFile=true `
+  -p:IncludeNativeLibrariesForSelfExtract=true `
+  -p:EnableCompressionInSingleFile=true `
+  -p:DebugType=None `
+  -p:DebugSymbols=false `
+  -o publish/portable
+```
+
+生成的单文件位于 `publish\portable\DisplayDeck.exe`（若目标电脑为 ARM64 Windows，将 `-r win-x64` 改为 `-r win-arm64`）。
 
 项目内置 GitHub Actions 工作流：
 

@@ -121,8 +121,23 @@ dotnet build DisplayDeck.csproj -c Release
 
 Or open `DisplayDeck.sln` in Visual Studio 2022 / JetBrains Rider.
 
-The compiled executable is placed in:
-`bin\Release\net9.0-windows\DisplayDeck.exe`
+The compiled framework-dependent output is placed in `bin\Release\net9.0-windows\` (requires the whole folder plus the .NET 9 Desktop Runtime if copied to another PC).
+
+### Publish a Standalone Portable EXE
+
+To build a single self-contained `DisplayDeck.exe` that runs directly on other Windows 10/11 (x64) PCs without installing .NET:
+
+```powershell
+dotnet publish DisplayDeck.csproj -c Release -r win-x64 --self-contained true `
+  -p:PublishSingleFile=true `
+  -p:IncludeNativeLibrariesForSelfExtract=true `
+  -p:EnableCompressionInSingleFile=true `
+  -p:DebugType=None `
+  -p:DebugSymbols=false `
+  -o publish/portable
+```
+
+The standalone executable is written to `publish\portable\DisplayDeck.exe` (use `-r win-arm64` for ARM64 Windows).
 
 Push a version tag (`v1.0.0`, etc.) to trigger the included GitHub Actions workflow (`.github/workflows/release.yml`), which automatically publishes a lightweight `.NET 9` ZIP, a self-contained portable single-file EXE ZIP and `SHA256SUMS.txt`. Every push / pull request is also built by `.github/workflows/build.yml`.
 
