@@ -1,0 +1,27 @@
+# .NET build artifacts
+bin/
+obj/
+artifacts/
+publish/
+*.user
+*.suo
+*.cache
+*.tmp
+.vs/
+.idea/
+*.DotSettings.user
+TestResults/
+
+# Release packaging outputs
+*.zip
+SHA256SUMS.txt
+
+# User-specific local profiles, settings, and logs (never commit personal monitor layouts)
+data/
+**/data/
+*.log
+
+# OS junk
+Thumbs.db
+Desktop.ini
+.DS_Store

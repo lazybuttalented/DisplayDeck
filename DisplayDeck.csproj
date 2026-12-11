@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <!-- WPF uses app.manifest for PerMonitorV2 DPI; WinForms is only used for System Tray NotifyIcon -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+    <AssemblyName>DisplayDeck</AssemblyName>
+    <RootNamespace>DisplayDeck</RootNamespace>
+    <ApplicationIcon>Assets\displaydeck.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+
+    <!-- Version metadata (CI overrides via -p:Version=x.y.z from the git tag) -->
+    <Version>1.0.0</Version>
+    <Product>DisplayDeck</Product>
+    <Company>DisplayDeck Contributors</Company>
+    <Authors>DisplayDeck Contributors</Authors>
+    <Description>Native Windows multi-monitor scene switcher and display profile manager.</Description>
+    <Copyright>Copyright (c) 2026 DisplayDeck Contributors</Copyright>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Assets\displaydeck.ico" />
+  </ItemGroup>
+</Project>

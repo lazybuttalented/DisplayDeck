@@ -1,0 +1,311 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+
+namespace DisplayDeck.Services;
+
+public class AppSettings
+{
+    public string Language { get; set; } = "zh";             // "zh" | "en"
+    public string Theme { get; set; } = "system";            // "light" | "dark" | "system"
+    public string DisplayMode { get; set; } = "regular";     // "regular" | "minimal"
+    public string LaunchScreenMode { get; set; } = "cursor"; // "cursor" | "system" | "monitor"
+    public string LaunchMonitorUid { get; set; } = "";       // e.g. monitor device path / UID when LaunchScreenMode == "monitor"
+    public uint NextMonitorHotkeyMods { get; set; } = 0x0003; // MOD_ALT (1) | MOD_CONTROL (2) = Ctrl+Alt
+    public uint NextMonitorHotkeyVk { get; set; } = 0x27;     // VK_RIGHT (Right Arrow) -> Ctrl+Alt+Right
+    public bool MinimizeToTrayOnClose { get; set; } = false;
+    public bool LaunchAtStartup { get; set; } = false;
+    public bool ConfirmDisplaySwitch { get; set; } = true;
+    public Dictionary<string, int> PersistedBrightnessCaps { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, bool> BrightnessRawModeByUid { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+public static class L10n
+{
+    private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
+    private static string SettingsPath => Path.Combine(ProfileStore.DataDir, "settings.json");
+
+    public static AppSettings Settings { get; private set; } = new();
+    public static string CurrentLang => Settings.Language;
+    public static bool IsEnglish => CurrentLang.Equals("en", StringComparison.OrdinalIgnoreCase);
+
+    private static readonly Dictionary<string, (string Zh, string En)> Dict = new()
+    {
+        ["app.badge"] = ("多屏场景台", "Display Workspace"),
+        ["header.refresh"] = ("刷新状态", "Refresh"),
+        ["header.log"] = ("日志", "Logs"),
+        ["header.langToggle"] = ("EN", "中文"),
+        ["header.langTip"] = ("切换为英文界面 (Switch to English)", "Switch to Chinese (切换为中文)"),
+        ["header.settingsTip"] = ("打开设置", "Open Settings"),
+        ["header.min"] = ("最小化", "Minimize"),
+        ["header.max"] = ("最大化 / 还原", "Maximize / Restore"),
+        ["header.close"] = ("关闭", "Close"),
+
+        ["nav.workspace"] = ("工作台", "Studio"),
+        ["nav.monitors"] = ("屏幕", "Displays"),
+        ["nav.tools"] = ("工具", "Tools"),
+        ["nav.settings"] = ("设置", "Settings"),
+
+        ["status.loading"] = ("正在读取显示器状态...", "Reading display state..."),
+        ["status.active"] = ("当前生效：{0} · {1}Hz{2}", "Active: {0} · {1}Hz{2}"),
+        ["status.customLive"] = ("当前布局：{0} 逻辑屏 ({1} 输出) · {2}Hz{3}", "Live: {0} screen(s) ({1} outputs) · {2}Hz{3}"),
+        ["status.error"] = ("状态读取异常: {0}", "State error: {0}"),
+
+        ["hero.leftTitle"] = ("一键切换常用场景", "Quick Switch Scenes"),
+        ["hero.leftBadge"] = ("置顶 {0}", "{0} Pinned"),
+        ["hero.leftSub"] = ("点击下方置顶方案瞬时切换分辨率、排列、镜像与 HDR（可在卡片上置顶任意配置）", "Instantly switch resolution, layout, cloning & HDR with your pinned profiles"),
+        ["hero.rightTitle"] = ("保存当前配置", "Capture Layout"),
+        ["hero.rightSub"] = ("捕捉此刻的屏幕排列、刷新率、镜像与 HDR 并自定义命名", "Snapshot current arrangement, refresh rate, cloning & HDR"),
+        ["hero.rightCta"] = ("＋ 保存并命名当前布局  →", "＋ Save Current Layout  →"),
+
+        ["tab.all"] = ("全部配置 ({0})", "All ({0})"),
+        ["tab.custom"] = ("我的配置 ({0})", "My Profiles ({0})"),
+        ["tab.preset"] = ("通用预设 ({0})", "System Presets ({0})"),
+        ["search.placeholder"] = ("🔍 搜索配置名称...", "🔍 Search profiles..."),
+
+        ["empty.title"] = ("暂无匹配的显示器配置", "No matching display profiles"),
+        ["empty.cta"] = ("＋ 保存当前显示器配置", "＋ Save Current Layout"),
+        ["footer.hint"] = ("提示：悬停卡片可切换、置顶或更新快照；双击预览区也可直接应用", "Tip: Hover a card to apply, pin, or update snapshot; double-click preview to apply"),
+        ["footer.count"] = ("显示 {0} / 共 {1} 项配置", "Showing {0} of {1} profiles"),
+
+        ["card.active"] = ("当前生效", "Active"),
+        ["card.preset"] = ("通用预设", "System"),
+        ["card.custom"] = ("我的配置", "My Profile"),
+        ["card.apply"] = ("立即切换", "Apply"),
+        ["card.reapply"] = ("重新应用", "Re-apply"),
+        ["card.update"] = ("更新快照", "Update"),
+        ["card.pinTip"] = ("置顶到顶部快捷栏", "Pin to Quick Switch bar"),
+        ["card.unpinTip"] = ("取消置顶", "Unpin from Quick Switch bar"),
+        ["card.deleteTip"] = ("删除此配置", "Delete profile"),
+        ["card.renameTip"] = ("重命名 / 编辑备注", "Rename / Edit details"),
+        ["card.moreTip"] = ("更多选项", "More options"),
+        ["card.edit"] = ("编辑", "Edit"),
+        ["card.delete"] = ("删除", "Delete"),
+        ["card.updated"] = ("更新于 {0}", "Updated {0}"),
+        ["card.inUse"] = ("● 使用中", "● Active"),
+        ["card.applyLink"] = ("应用 →", "Apply →"),
+        ["card.defaultSub"] = ("点击应用此显示器布局配置", "Click to apply this display layout"),
+        ["card.stats"] = ("{0} 屏{1} · {2}Hz{3}", "{0} Display{1} · {2}Hz{3}"),
+        ["card.outputs"] = (" ({0}输出)", " ({0} out)"),
+        ["card.systemDynamic"] = ("系统通用模式", "Windows Standard"),
+        ["card.linkedMedia"] = ("亮度+色彩", "Bright+ICM"),
+
+        ["minimal.addTitle"] = ("保存当前配置", "Save Current Layout"),
+        ["minimal.addSub"] = ("点击捕捉并命名新的显示方案", "Capture & name active displays"),
+        ["minimal.scrollHint"] = ("使用鼠标滚轮可左右滑动卡片", "Scroll mouse wheel to pan cards"),
+
+        ["preset.extend.name"] = ("扩展全部显示器", "Extend All Displays"),
+        ["preset.extend.sub"] = ("通用模式 · 启用所有已连接屏幕为独立扩展桌面", "Universal · Extend desktop across all connected displays"),
+        ["preset.primary.name"] = ("仅保留主显示器", "Primary Display Only"),
+        ["preset.primary.sub"] = ("通用模式 · 关闭副屏，专注当前主屏（支持高刷/HDR）", "Universal · Keep only primary display active"),
+        ["preset.clone.name"] = ("镜像复制显示", "Duplicate Displays"),
+        ["preset.clone.sub"] = ("通用模式 · 将相同画面复制到外接显示器或投影", "Universal · Mirror the same image across displays"),
+
+        ["mon.title"] = ("已连接监视器实时状态", "Connected Displays"),
+        ["mon.sub"] = ("实时检测显卡通道、分辨率、刷新率与 HDR，支持 DDC/CI 亮度调节与 ICM/ICC 颜色配置加载", "Inspect GPU paths, HDR, hardware DDC/CI brightness, and ICM/ICC color profiles"),
+        ["mon.brightness"] = ("硬件亮度", "Brightness"),
+        ["mon.brightnessNa"] = ("此设备不支持 DDC/CI 或 WMI 硬件亮度调节", "DDC/CI & WMI brightness unavailable"),
+        ["mon.brightnessLoading"] = ("正在读取亮度...", "Reading brightness..."),
+        ["mon.wmiTag"] = ("内置屏幕 WMI", "Internal WMI"),
+        ["mon.rawModeOn"] = ("1:1 原始映射", "Raw 1:1"),
+        ["mon.scaledModeOn"] = ("环境光等比映射", "Ambient Scaled"),
+        ["mon.rawModeTip"] = ("点击在「环境光等比映射」与「DDC/CI 1:1 原始值」模式之间切换", "Click to switch between Ambient-Scaled mapping and Raw 1:1 DDC/CI mode"),
+        ["mon.colorProfile"] = ("颜色配置 (ICM/ICC)", "Color Profile (ICM/ICC)"),
+        ["mon.colorSystemDefault"] = ("系统默认 (sRGB)", "System Default (sRGB)"),
+        ["mon.colorLoadBtn"] = ("加载 .icm/.icc", "Load .icm/.icc"),
+        ["mon.colorResetBtn"] = ("还原默认", "Reset"),
+        ["mon.colorBrowseTitle"] = ("选择 ICM / ICC 颜色配置文件", "Select ICM / ICC Color Profile"),
+        ["toast.colorApplied"] = ("已为 {0} 加载颜色配置：{1}", "Applied {1} to {0}"),
+        ["toast.colorReset"] = ("已还原 {0} 的默认颜色配置", "Reset color profile for {0}"),
+        ["toast.brightnessFail"] = ("设置 {0} 亮度失败（请确认显示器已开启 DDC/CI）", "Failed to set brightness on {0} (check DDC/CI in OSD)"),
+        ["mon.rescan"] = ("重新扫描", "Rescan"),
+        ["mon.saveNow"] = ("＋ 保存此刻为新配置", "＋ Save as Profile"),
+        ["mon.primary"] = ("主屏", "Primary"),
+        ["mon.cloned"] = ("复制镜像", "Cloned"),
+        ["mon.hdrOn"] = ("HDR 已开", "HDR On"),
+        ["mon.alsOn"] = ("自动调光已开", "Auto-Dim On"),
+        ["mon.alsOnTip"] = ("检测到显示器硬件环境光传感器（VESA MCCS 0x66）处于开启状态，可能会接管亮度调节", "Hardware ambient light sensor (VESA MCCS 0x66) is enabled on this display"),
+        ["mon.brightCapped"] = ("自动调光 · 上限 {0}%", "Auto-Dim · Max {0}%"),
+        ["mon.brightCappedTip"] = ("显示器硬件回读上限为 {0}%（可能开启了自动调光/B.I.或图像模式锁定）。滑块已限制在 0–{0}%，点击此标签或「重新扫描」可解除上限限制", "Hardware brightness is capped at {0}% (auto-dim / B.I. or picture mode lock). Slider is clamped to 0–{0}%; click this badge or Rescan to unlock"),
+        ["toast.capUnlocked"] = ("已解除 {0} 的亮度上限限制", "Unlocked brightness cap for {0}"),
+        ["mon.off"] = ("已关闭", "Disconnected"),
+        ["mon.turnHdrOn"] = ("开启 HDR", "Enable HDR"),
+        ["mon.turnHdrOff"] = ("关闭 HDR", "Disable HDR"),
+        ["mon.detailFmt"] = ("{0} · {1}   |   分辨率：{2}   |   刷新率：{3}   |   坐标：{4}", "{0} · {1}   |   Res: {2}   |   Refresh: {3}   |   Pos: {4}"),
+        ["mon.portrait"] = (" (竖屏)", " (Portrait)"),
+        ["mon.disconnected"] = ("已断开", "Inactive"),
+        ["mon.notEnabled"] = ("未启用", "Disabled"),
+
+        ["tools.title"] = ("快捷命令与配置管理", "CLI Shortcuts & Profile Tools"),
+        ["tools.sub"] = ("DisplayDeck 支持无界面命令行静默切换，可绑定全局快捷键、Stream Deck 或桌面快捷方式", "Run DisplayDeck headlessly from shortcuts, hotkeys, or Stream Deck"),
+        ["tools.cliHeader"] = ("命令行参数示例", "Command-Line Usage"),
+        ["tools.openData"] = ("打开配置目录", "Open Data Folder"),
+        ["tools.openLog"] = ("查看运行日志", "View Log File"),
+        ["tools.export"] = ("导出配置文件", "Export Profiles"),
+        ["tools.import"] = ("导入配置文件", "Import Profiles"),
+        ["tools.createDesktop"] = ("创建桌面快捷方式", "Create Desktop Shortcut"),
+
+        ["set.title"] = ("设置", "Settings"),
+        ["set.sub"] = ("自定义外观主题、极简视图、启动屏幕与全局快捷键", "Customize appearance, display mode, launch monitor, and hotkeys"),
+        ["set.back"] = ("← 返回极简视图", "← Back to Minimal View"),
+        ["set.sec.appearance"] = ("外观", "Appearance"),
+        ["set.theme.label"] = ("主题配色", "Theme"),
+        ["set.theme.sub"] = ("选择深色、浅色或自动跟随 Windows 系统主题", "Choose Light, Dark, or follow Windows system theme"),
+        ["set.theme.light"] = ("浅色", "Light"),
+        ["set.theme.dark"] = ("深色", "Dark"),
+        ["set.theme.system"] = ("跟随系统", "System"),
+        ["set.mode.label"] = ("显示模式", "Display Mode"),
+        ["set.mode.sub"] = ("常规模式展示完整工作台；极简模式仅保留竖排「我的配置」与新增卡片", "Standard shows the full workspace; Minimal shows vertical My Profiles cards with smooth horizontal scroll"),
+        ["set.mode.regular"] = ("常规模式", "Standard"),
+        ["set.mode.minimal"] = ("极简模式", "Minimal"),
+
+        ["set.sec.general"] = ("通用", "General"),
+        ["set.launch.label"] = ("打开软件时显示在", "Launch Display"),
+        ["set.launch.sub"] = ("指定启动时窗口居中显示的屏幕；所选屏幕不可用时自动跟随系统", "Choose which monitor centers the window on startup (falls back to System if unavailable)"),
+        ["set.launch.cursor"] = ("鼠标所在屏幕", "Follow Cursor"),
+        ["set.launch.system"] = ("跟随系统", "Follow System"),
+        ["set.launch.screenFmt"] = ("屏幕 {0} · {1}", "Display {0} · {1}"),
+        ["set.launch.savedUnavailable"] = ("已保存屏幕（当前未连接 · 将跟随系统）", "Saved Display (Unavailable · Fallback to System)"),
+        ["set.tray.label"] = ("关闭窗口时最小化到系统托盘", "Minimize to System Tray on Close"),
+        ["set.tray.sub"] = ("点击右上角关闭按钮后在后台托盘驻留，随时右键一键切换配置或响应全局快捷键", "Keep DisplayDeck in the system tray for 1-click menu switching and global hotkeys"),
+        ["set.startup.label"] = ("开机自动启动", "Launch at Windows Startup"),
+        ["set.startup.sub"] = ("登录 Windows 时自动在后台托盘静默启动 DisplayDeck（仅建议在颜色配置文件频繁回退回系统默认时开启）", "Start DisplayDeck silently in the system tray when signing in to Windows (recommended only if color profiles frequently reset to system default)"),
+        ["set.confirm.label"] = ("切换后 15 秒安全确认与自动回滚", "15-Second Switch Confirmation & Auto-Rollback"),
+        ["set.confirm.sub"] = ("应用新布局后弹出倒计时确认窗口；若异常黑屏或未确认，15 秒后自动恢复上一个布局", "Show a 15s confirmation countdown after switching; reverts automatically if unconfirmed"),
+        ["set.toggle.on"] = ("已开启", "On"),
+        ["set.toggle.off"] = ("已关闭", "Off"),
+
+        ["set.sec.shortcuts"] = ("快捷键", "Shortcuts"),
+        ["set.hk.nextLabel"] = ("将窗口移动到下一个显示器", "Move Window to Next Display"),
+        ["set.hk.nextSub"] = ("点击右侧输入框并按下组合键进行录制（程序运行时全局生效）", "Click the box and press a key combination (works globally while DisplayDeck is running)"),
+        ["set.hk.profilesLabel"] = ("配置独立全局快捷键", "Per-Profile Global Hotkeys"),
+        ["set.hk.profilesSub"] = ("可在「保存配置」或卡片右上角 ✎ 编辑中为任意自定义配置绑定独立全局快捷键（如 Ctrl + Alt + 1）", "Bind an independent global hotkey (e.g. Ctrl + Alt + 1) to any custom profile in Save / Edit"),
+        ["set.hk.profilesEmpty"] = ("尚未为任何自定义配置绑定快捷键", "No custom profile hotkeys bound yet"),
+        ["set.hk.recording"] = ("请按下快捷键组合...", "Press shortcut keys..."),
+        ["set.hk.none"] = ("未设置", "None"),
+        ["set.hk.reset"] = ("恢复默认", "Reset"),
+        ["set.hk.clear"] = ("清除", "Clear"),
+        ["set.hk.test"] = ("立即测试", "Test Now"),
+
+        ["dlg.saveTitle"] = ("保存当前显示器配置", "Save Current Display Layout"),
+        ["dlg.editTitle"] = ("编辑配置名称与备注", "Edit Profile Details"),
+        ["dlg.nameLabel"] = ("配置名称 *", "Profile Name *"),
+        ["dlg.subLabel"] = ("场景备注（可选）", "Description (Optional)"),
+        ["dlg.accentLabel"] = ("卡片色标", "Card Accent"),
+        ["dlg.pinCheck"] = ("同时置顶到顶部快捷切换栏", "Pin to top Quick Switch banner"),
+        ["dlg.includeBrightColor"] = ("同时保存并联动各屏幕亮度与 ICM/ICC 颜色配置", "Also capture & restore per-monitor brightness & ICM/ICC color profiles"),
+        ["dlg.hotkeyLabel"] = ("全局切换快捷键（可选）", "Global Switch Hotkey (Optional)"),
+        ["dlg.hotkeyHint"] = ("点击录制组合键，如 Ctrl + Alt + 1", "Click to record, e.g. Ctrl + Alt + 1"),
+        ["dlg.cancel"] = ("取消", "Cancel"),
+        ["dlg.save"] = ("保存配置", "Save Profile"),
+        ["dlg.saveEdit"] = ("保存修改", "Save Changes"),
+        ["dlg.nameRequired"] = ("请先输入配置名称。", "Please enter a profile name."),
+        ["dlg.indigo"] = ("靛蓝", "Indigo"),
+        ["dlg.blue"] = ("晴空蓝", "Sky"),
+        ["dlg.purple"] = ("电光紫", "Violet"),
+        ["dlg.emerald"] = ("翡翠绿", "Emerald"),
+
+        ["toast.refreshed"] = ("已刷新显示器实时状态", "Display state refreshed"),
+        ["toast.applied"] = ("已切换到「{0}」", "Switched to \"{0}\""),
+        ["toast.saved"] = ("已保存配置「{0}」", "Saved profile \"{0}\""),
+        ["toast.updated"] = ("已更新「{0}」的布局快照", "Updated snapshot for \"{0}\""),
+        ["toast.renamed"] = ("已保存对「{0}」的修改", "Updated \"{0}\""),
+        ["toast.deleted"] = ("已删除配置「{0}」", "Deleted \"{0}\""),
+        ["toast.pinned"] = ("已置顶「{0}」到顶部快捷栏", "Pinned \"{0}\" to Quick Switch"),
+        ["toast.unpinned"] = ("已取消置顶「{0}」", "Unpinned \"{0}\""),
+        ["toast.pinLimit"] = ("顶部快捷栏最多置顶 3 个方案，请先取消一个置顶", "Up to 3 profiles can be pinned. Unpin one first."),
+        ["toast.exported"] = ("配置已导出到 {0}", "Exported profiles to {0}"),
+        ["toast.imported"] = ("已导入 {0} 项自定义配置", "Imported {0} custom profile(s)"),
+        ["toast.shortcutOk"] = ("已在桌面创建 DisplayDeck 快捷方式", "Created DisplayDeck shortcut on Desktop"),
+        ["toast.hdrOk"] = ("{0} HDR 已{1}", "{0} HDR {1}"),
+        ["toast.hdrFail"] = ("切换 HDR 失败", "Failed to toggle HDR"),
+        ["toast.hotkeySaved"] = ("快捷键已更新为 {0}", "Shortcut updated to {0}"),
+        ["toast.hotkeyConflict"] = ("全局快捷键 {0} 可能被其他软件占用（窗口内仍可用）", "Global hotkey {0} is in use by another app (still works in-window)"),
+        ["toast.movedMonitor"] = ("窗口已移动到显示器 {0}", "Moved window to Display {0}"),
+        ["toast.singleMonitor"] = ("当前仅检测到 1 个活动显示器", "Only 1 active display detected"),
+        ["confirm.update"] = ("确定用当前正在显示的桌面布局覆盖更新「{0}」的快照吗？", "Overwrite \"{0}\" with the current active display layout?"),
+        ["confirm.updateTitle"] = ("更新配置快照", "Update Profile Snapshot"),
+        ["confirm.updateBtn"] = ("覆盖更新", "Update"),
+        ["confirm.delete"] = ("确定删除配置「{0}」吗？此操作无法撤销。", "Delete profile \"{0}\"? This cannot be undone."),
+        ["confirm.deleteTitle"] = ("删除配置", "Delete Profile"),
+        ["confirm.deleteBtn"] = ("确认删除", "Delete"),
+        ["dlg.ok"] = ("确定", "OK"),
+        ["dlg.errorTitle"] = ("操作失败", "Operation Failed"),
+        ["dlg.infoTitle"] = ("提示", "Notice"),
+
+        ["confirmSwitch.title"] = ("保留新的显示器配置？", "Keep these display settings?"),
+        ["confirmSwitch.sub"] = ("已切换到「{0}」。如画面异常或无法显示，倒计时结束后将自动还原切换前的布局。", "Switched to \"{0}\". If your screen looks wrong or blank, DisplayDeck will automatically revert when the countdown ends."),
+        ["confirmSwitch.countdown"] = ("将在 {0} 秒后自动还原", "Reverting automatically in {0}s"),
+        ["confirmSwitch.keep"] = ("保留更改", "Keep Changes"),
+        ["confirmSwitch.revert"] = ("立即还原 (Esc)", "Revert Now (Esc)"),
+
+        ["tray.myProfiles"] = ("我的配置", "My Profiles"),
+        ["tray.show"] = ("打开 DisplayDeck", "Open DisplayDeck"),
+        ["tray.presets"] = ("通用系统预设", "System Presets"),
+        ["tray.noProfiles"] = ("（暂无我的配置）", "(No custom profiles yet)"),
+        ["tray.exit"] = ("退出 DisplayDeck", "Exit DisplayDeck"),
+        ["tray.minimizedTip"] = ("DisplayDeck 已最小化到系统托盘，右键图标可一键切换配置", "DisplayDeck is running in the system tray. Right-click to switch profiles."),
+
+        ["toast.reverted"] = ("已自动还原切换前的显示器配置", "Reverted to previous display layout"),
+        ["toast.hotplugRefreshed"] = ("检测到显示器拓扑变化，已自动刷新状态", "Display change detected — state refreshed"),
+        ["toast.profileHotkeyConflict"] = ("配置「{0}」的全局快捷键 {1} 被其他软件占用", "Global hotkey {1} for \"{0}\" is in use by another app"),
+        ["toast.startupOn"] = ("已开启开机自动启动（后台托盘驻留）", "Launch at startup enabled (minimized to tray)"),
+        ["toast.startupOff"] = ("已关闭开机自动启动", "Launch at startup disabled"),
+        ["toast.brightColorApplied"] = ("已同步恢复亮度与 ICM 颜色配置", "Restored saved brightness & ICM color profiles"),
+    };
+
+    public static void Load()
+    {
+        try
+        {
+            if (File.Exists(SettingsPath))
+            {
+                var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsPath), JsonOpts);
+                if (s != null)
+                {
+                    s.PersistedBrightnessCaps = s.PersistedBrightnessCaps != null
+                        ? new Dictionary<string, int>(s.PersistedBrightnessCaps, StringComparer.OrdinalIgnoreCase)
+                        : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    s.BrightnessRawModeByUid = s.BrightnessRawModeByUid != null
+                        ? new Dictionary<string, bool>(s.BrightnessRawModeByUid, StringComparer.OrdinalIgnoreCase)
+                        : new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+                    Settings = s;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            string? backup = ProfileStore.BackupCorruptFile(SettingsPath);
+            ProfileStore.Log($"Failed to load settings.json: {ex.Message}" +
+                (backup != null ? $" — original preserved as {Path.GetFileName(backup)}" : ""));
+        }
+    }
+
+    public static void ToggleLanguage()
+    {
+        Settings.Language = IsEnglish ? "zh" : "en";
+        Save();
+    }
+
+    public static void Save()
+    {
+        try
+        {
+            ProfileStore.WriteAllTextAtomic(SettingsPath, JsonSerializer.Serialize(Settings, JsonOpts));
+        }
+        catch (Exception ex)
+        {
+            ProfileStore.Log($"Failed to save settings.json: {ex.Message}");
+        }
+    }
+
+    public static string T(string key)
+    {
+        if (Dict.TryGetValue(key, out var pair))
+            return IsEnglish ? pair.En : pair.Zh;
+        return key;
+    }
+
+    public static string F(string key, params object[] args) => string.Format(T(key), args);
+}

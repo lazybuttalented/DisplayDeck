@@ -1,0 +1,63 @@
+name: Bug report / 问题反馈
+description: Report something that isn't working / 报告一个问题
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please fill in as much as you can. / 感谢反馈，请尽量填写完整。
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened? / 问题描述
+      description: What did you do, what did you expect, and what happened instead? / 操作步骤、预期结果与实际结果
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: DisplayDeck version / 版本
+      description: Right-click DisplayDeck.exe → Properties → Details / 右键 exe → 属性 → 详细信息
+      placeholder: e.g. 1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: package
+    attributes:
+      label: Package / 发布包
+      options:
+        - Portable single-file (self-contained) / 便携单文件版
+        - Framework-dependent (.NET 9) / 框架依赖版
+        - Built from source / 源码编译
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version / 系统版本
+      placeholder: e.g. Windows 11 24H2 (26100.2605)
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: GPU(s) & monitors / 显卡与显示器
+      description: GPU models + driver versions, monitor models, connection type (HDMI/DP/USB-C/dock/KVM) / 显卡型号与驱动版本、显示器型号及连接方式
+      placeholder: |
+        GPU: NVIDIA RTX 4070 (566.36) + Intel UHD 770
+        Monitor 1: Dell U2723QE via DP
+        Monitor 2: LG 27GP850 via HDMI
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log / 日志
+      description: |
+        Relevant lines from `displaydeck.log` (portable: `data\displaydeck.log` next to the exe; otherwise `%APPDATA%\DisplayDeck\displaydeck.log`).
+        相关日志（便携模式位于 exe 同级 `data\displaydeck.log`，否则位于 `%APPDATA%\DisplayDeck\displaydeck.log`）。
+      render: text
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots / additional context / 截图或补充信息
