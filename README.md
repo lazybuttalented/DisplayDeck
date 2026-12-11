@@ -35,10 +35,11 @@ Grab the latest build from the [**Releases**](https://github.com/lazybuttalented
 
 | Package | Size | Requirements |
 |---------|------|--------------|
-| `DisplayDeck-vX.Y.Z-win-x64-portable.zip` | Larger | **None** — self-contained single EXE, recommended for most users |
+| `DisplayDeck.exe` | ~71 MB | **None** — standalone single EXE, download and double-click directly (recommended) |
+| `DisplayDeck-vX.Y.Z-win-x64-portable.zip` | ~71 MB | **None** — same self-contained single EXE packaged in a ZIP |
 | `DisplayDeck-vX.Y.Z-win-x64-net9.zip` | Small | [.NET 9 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/9.0) must be installed |
 
-Unzip anywhere (e.g. `D:\Tools\DisplayDeck\`) and run `DisplayDeck.exe`. No installer, no admin rights required. Verify downloads against `SHA256SUMS.txt` if desired.
+Run `DisplayDeck.exe` directly (or unzip a ZIP package anywhere, e.g. `D:\Tools\DisplayDeck\`). No installer, no admin rights required. Verify downloads against `SHA256SUMS.txt` if desired.
 
 > [!NOTE]
 > **Windows SmartScreen warning:** release binaries are not code-signed, so on first launch Windows may show

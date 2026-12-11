@@ -33,12 +33,13 @@
 
 前往 [**Releases**](https://github.com/lazybuttalented/DisplayDeck/releases) 页面下载最新版本：
 
-| 发布包 | 体积 | 运行要求 |
-|--------|------|----------|
-| `DisplayDeck-vX.Y.Z-win-x64-portable.zip` | 较大 | **无** —— 自包含单文件 EXE，推荐大多数用户使用 |
+| 发布文件 | 体积 | 运行要求 |
+|----------|------|----------|
+| `DisplayDeck.exe` | 约 71 MB | **无** —— 独立单文件 EXE，下载后免解压直接双击运行（推荐） |
+| `DisplayDeck-vX.Y.Z-win-x64-portable.zip` | 约 71 MB | **无** —— 与上方相同的自包含单文件 EXE（ZIP 压缩包） |
 | `DisplayDeck-vX.Y.Z-win-x64-net9.zip` | 很小 | 需先安装 [.NET 9 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/9.0) |
 
-解压到任意目录（如 `D:\Tools\DisplayDeck\`）后直接运行 `DisplayDeck.exe`，无需安装、无需管理员权限。可使用 `SHA256SUMS.txt` 校验下载文件。
+直接运行 `DisplayDeck.exe`（或将 ZIP 解压到任意目录，如 `D:\Tools\DisplayDeck\` 后运行），无需安装、无需管理员权限。可使用 `SHA256SUMS.txt` 校验下载文件。
 
 > [!NOTE]
 > **Windows SmartScreen 提示：** 发布的程序未进行代码签名，首次运行时 Windows 可能提示「Windows 已保护你的电脑」。

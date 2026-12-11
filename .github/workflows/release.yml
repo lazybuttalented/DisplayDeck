@@ -63,12 +63,13 @@ jobs:
             -p:DebugType=None `
             -p:DebugSymbols=false `
             -o artifacts/portable
+          Copy-Item artifacts/portable/DisplayDeck.exe DisplayDeck.exe -Force
           Compress-Archive -Path artifacts/portable/* -DestinationPath "DisplayDeck-${{ steps.version.outputs.tag }}-win-x64-portable.zip" -Force
 
       - name: Generate SHA256 checksums
         shell: pwsh
         run: |
-          Get-ChildItem DisplayDeck-*.zip | ForEach-Object {
+          Get-ChildItem DisplayDeck-*.zip, DisplayDeck.exe | ForEach-Object {
             "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
           } | Set-Content -Encoding ascii SHA256SUMS.txt
           Get-Content SHA256SUMS.txt
@@ -79,6 +80,7 @@ jobs:
           name: DisplayDeck-${{ steps.version.outputs.tag }}
           path: |
             DisplayDeck-*.zip
+            DisplayDeck.exe
             SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -89,4 +91,5 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             DisplayDeck-*.zip
+            DisplayDeck.exe
             SHA256SUMS.txt
