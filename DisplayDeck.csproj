@@ -15,7 +15,7 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
 
     <!-- Version metadata (CI overrides via -p:Version=x.y.z from the git tag) -->
-    <Version>1.1.0</Version>
+    <Version>1.1.1</Version>
     <Product>DisplayDeck</Product>
     <Company>DisplayDeck Contributors</Company>
     <Authors>DisplayDeck Contributors</Authors>

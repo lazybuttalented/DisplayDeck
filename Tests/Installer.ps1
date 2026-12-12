@@ -217,12 +217,39 @@ $leftover = (New-Item -ItemType Directory "$uninstallRoot\.setup-$([guid]::NewGu
 $uninstallType.GetMethod('CleanInstallTemps',$flags).Invoke($null,@($uninstallRoot))
 if (@(Get-ChildItem -LiteralPath $uninstallRoot -Force).Count -ne 1 -or !(Test-Path "$uninstallRoot\user.txt")) {throw 'Incorrect install cleanup'}
 Remove-Item -LiteralPath "$uninstallRoot\user.txt"
-Add-Type -TypeDefinition 'public class WaitForClose {public static void Main(){System.Threading.Thread.Sleep(3000);}}' -OutputAssembly "$uninstallRoot\Uninstall.exe" -OutputType WindowsApplication
-$waiting = Start-Process -FilePath "$uninstallRoot\Uninstall.exe" -WorkingDirectory $root -WindowStyle Hidden -PassThru
-$detached = $uninstallType.GetMethod('DetachImage',$flags).Invoke($null,@($uninstallRoot,$root))
-if ((Test-Path -LiteralPath $uninstallRoot) -or $waiting.HasExited) {throw 'Failed to remove folder with active completion window'}
-$uninstallType.GetMethod('ReleaseImage',$flags).Invoke($null,@($detached,$waiting.Id))
-if (!$waiting.WaitForExit(30000)) { throw 'Completion fixture timeout' }
+# Do not rename the executable while the CLR is still loading its entry point.
+# Signal both boundaries so even a slow runner exercises the live-image case.
+Add-Type -OutputAssembly "$uninstallRoot\Uninstall.exe" -OutputType WindowsApplication -TypeDefinition @"
+using System.Threading;
+public class WaitForClose {
+    public static int Main(string[] args) {
+        using (var ready = EventWaitHandle.OpenExisting(args[0]))
+        using (var close = EventWaitHandle.OpenExisting(args[1])) {
+            ready.Set();
+            return close.WaitOne(60000) ? 0 : 1;
+        }
+    }
+}
+"@
+$prefix = 'Local\DisplayDeck.Fixture.' + [guid]::NewGuid().ToString('N')
+$ready = [Threading.EventWaitHandle]::new($false,'ManualReset',"$prefix.ready")
+$close = [Threading.EventWaitHandle]::new($false,'ManualReset',"$prefix.close")
+$waiting = $null
+try {
+    $waiting = Start-Process -FilePath "$uninstallRoot\Uninstall.exe" -ArgumentList "$prefix.ready","$prefix.close" -WorkingDirectory $root -WindowStyle Hidden -PassThru
+    if (!$ready.WaitOne(30000)) { throw "Completion fixture did not start (PID $($waiting.Id), exited=$($waiting.HasExited))" }
+    $detached = $uninstallType.GetMethod('DetachImage',$flags).Invoke($null,@($uninstallRoot,$root))
+    if ((Test-Path -LiteralPath $uninstallRoot) -or $waiting.HasExited -or !(Test-Path -LiteralPath $detached)) {throw 'Failed to remove folder with active completion window'}
+    $uninstallType.GetMethod('ReleaseImage',$flags).Invoke($null,@($detached,$waiting.Id))
+    [void]$close.Set()
+    if (!$waiting.WaitForExit(30000)) { throw "Completion fixture did not exit after close (PID $($waiting.Id))" }
+    if ($waiting.ExitCode -ne 0) {throw "Completion fixture failed: $($waiting.ExitCode)"}
+} finally {
+    [void]$close.Set()
+    if ($waiting) { $waiting.Dispose() }
+    $close.Dispose()
+    $ready.Dispose()
+}
 for($i=0; $i -lt 100 -and (Test-Path -LiteralPath $detached); $i++) {Start-Sleep -Milliseconds 100}
 if (Test-Path -LiteralPath $detached) {throw 'Uninstaller image not deleted after closing'}
 Write-Output 'PASS: legacy temp files, installation directory and active uninstaller removed without reboot'

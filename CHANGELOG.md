@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-12
+
+- Synchronize the uninstall smoke test with its helper process before moving the executable. The v1.1.0 release job timed out before uploading binaries.
+- No changes to the installer or application behavior from v1.1.0.
+
 ## [1.1.0] - 2026-12-12
 
 - Target .NET 10 for Windows x64 and show the build version from the header icon or --version.
@@ -33,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   all saves are atomic.
 - Automatic fallback to `%APPDATA%\DisplayDeck` when the folder next to the executable isn't writable.
 
-[Unreleased]: https://github.com/lazybuttalented/DisplayDeck/compare/v1.1.0...HEAD
-[1.1.0]: https://github.com/lazybuttalented/DisplayDeck/releases/tag/v1.1.0
+[Unreleased]: https://github.com/lazybuttalented/DisplayDeck/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/lazybuttalented/DisplayDeck/releases/tag/v1.1.1
+[1.1.0]: https://github.com/lazybuttalented/DisplayDeck/tree/v1.1.0
 [1.0.0]: https://github.com/lazybuttalented/DisplayDeck/releases/tag/v1.0.0
