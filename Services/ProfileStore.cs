@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
+using System.Security.Cryptography;
+using System.Text;
 using DisplayDeck.Models;
 
 namespace DisplayDeck.Services;
@@ -21,23 +24,22 @@ public static class ProfileStore
 
     private static readonly Lazy<string> _dataDir = new(ResolveDataDir);
 
-    /// <summary>
-    /// Data directory resolution:
-    /// 1. Portable mode: "data" next to the executable, if that location is writable (default for ZIP releases).
-    /// 2. Fallback: %APPDATA%\DisplayDeck (e.g. when installed under Program Files or a read-only folder).
-    /// </summary>
     public static string DataDir => _dataDir.Value;
 
     private static string ResolveDataDir()
     {
-        string portableDir = Path.Combine(AppContext.BaseDirectory, "data");
-        if (IsDirectoryWritable(portableDir))
-            return portableDir;
-
-        string appDataDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DisplayDeck");
-        try { Directory.CreateDirectory(appDataDir); } catch { /* surfaced later by actual I/O */ }
-        return appDataDir;
+        var root = AppContext.BaseDirectory;
+        var roaming = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DisplayDeck");
+        var marker = Path.Combine(root, "DisplayDeck.data-path");
+        if (File.Exists(marker))
+        {
+            string configured = File.ReadAllText(marker).Trim();
+            if (configured.Length > 0 && !Path.IsPathFullyQualified(configured))
+                throw new InvalidDataException("Invalid DisplayDeck data directory.");
+            return configured.Length == 0 ? roaming : configured;
+        }
+        var portable = Path.Combine(root, "data");
+        return IsDirectoryWritable(portable) ? portable : roaming;
     }
 
     private static bool IsDirectoryWritable(string dir)
@@ -64,9 +66,25 @@ public static class ProfileStore
     {
         string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-        string tmp = path + ".tmp";
-        File.WriteAllText(tmp, contents);
-        File.Move(tmp, path, overwrite: true);
+        string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(tmp, contents);
+            var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(path).ToUpperInvariant())));
+            using var mutex = new Mutex(false, @"Local\DisplayDeck.Write." + key);
+            try
+            {
+                if (!mutex.WaitOne(TimeSpan.FromSeconds(3)))
+                    throw new IOException($"Write timeout: {path}");
+            }
+            catch (AbandonedMutexException) { /* Previous writer exited. We now own the lock. */ }
+            try { File.Move(tmp, path, overwrite: true); }
+            finally { mutex.ReleaseMutex(); }
+        }
+        finally
+        {
+            try { File.Delete(tmp); } catch (IOException) { }
+        }
     }
 
     /// <summary>
@@ -81,8 +99,8 @@ public static class ProfileStore
             string dir = Path.GetDirectoryName(path) ?? DataDir;
             string name = Path.GetFileNameWithoutExtension(path);
             string ext = Path.GetExtension(path);
-            string backup = Path.Combine(dir, $"{name}.corrupt-{DateTime.Now:yyyyMMdd-HHmmss}{ext}");
-            File.Move(path, backup, overwrite: true);
+            string backup = Path.Combine(dir, $"{name}.corrupt-{DateTime.Now:yyyyMMdd-HHmmssfff}-{Guid.NewGuid():N}{ext}");
+            File.Move(path, backup);
             return backup;
         }
         catch
@@ -159,34 +177,31 @@ public static class ProfileStore
 
     public static List<DisplayProfile> LoadCustomProfiles()
     {
-        Directory.CreateDirectory(DataDir);
         if (File.Exists(ProfilesPath))
         {
             try
             {
-                var loaded = JsonSerializer.Deserialize<List<DisplayProfile>>(File.ReadAllText(ProfilesPath), JsonOpts);
-                if (loaded != null)
+                var loaded = ReadProfiles(ProfilesPath);
+                // Migrate any legacy machine-specific "preset" entries cleanly to "custom" ("My Profiles")
+                bool changed = false;
+                foreach (var p in loaded)
                 {
-                    // Migrate any legacy machine-specific "preset" entries cleanly to "custom" ("My Profiles")
-                    bool changed = false;
-                    foreach (var p in loaded)
+                    if (string.IsNullOrEmpty(p.SystemAction) && p.Category == "preset")
                     {
-                        if (string.IsNullOrEmpty(p.SystemAction) && p.Category == "preset")
-                        {
-                            p.Category = "custom";
-                            p.IsPinned = true;
-                            changed = true;
-                        }
+                        p.Category = "custom";
+                        p.IsPinned = true;
+                        changed = true;
                     }
-                    // Strip out system presets if older format stored them
-                    var customOnly = loaded.Where(p => string.IsNullOrEmpty(p.SystemAction)).ToList();
-                    if (changed || customOnly.Count != loaded.Count) SaveCustomProfiles(customOnly);
-                    return customOnly;
                 }
+                // Strip out system presets if older format stored them
+                var customOnly = loaded.Where(p => string.IsNullOrEmpty(p.SystemAction)).ToList();
+                if (changed || customOnly.Count != loaded.Count) SaveCustomProfiles(customOnly);
+                return customOnly;
             }
-            catch (Exception ex)
+            catch (JsonException ex)
             {
                 string? backup = BackupCorruptFile(ProfilesPath);
+                if (backup == null) throw new IOException($"Cannot preserve {ProfilesPath}", ex);
                 Log($"Failed to load profiles.json: {ex.Message}" +
                     (backup != null ? $" — original preserved as {Path.GetFileName(backup)}" : ""));
             }
@@ -194,12 +209,28 @@ public static class ProfileStore
         return new List<DisplayProfile>();
     }
 
-    public static void SaveCustomProfiles(List<DisplayProfile> customProfiles)
+    internal static string ReadSnapshot(string path)
     {
-        Directory.CreateDirectory(DataDir);
-        var clean = customProfiles.Where(p => string.IsNullOrEmpty(p.SystemAction)).ToList();
-        WriteAllTextAtomic(ProfilesPath, JsonSerializer.Serialize(clean, JsonOpts));
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
     }
+
+    private static List<DisplayProfile> ReadProfiles(string file)
+    {
+        var profiles = JsonSerializer.Deserialize<List<DisplayProfile>>(ReadSnapshot(file), JsonOpts)
+            ?? throw new JsonException("Missing profiles array.");
+        foreach (var p in profiles)
+        {
+            if (p == null || string.IsNullOrWhiteSpace(p.Id) || p.Name == null ||
+                p.Paths == null || p.Paths.Any(item => item == null))
+                throw new JsonException("Invalid profile or display path.");
+        }
+        return profiles;
+    }
+
+    public static void SaveCustomProfiles(List<DisplayProfile> customProfiles)
+        => ExportToFile(customProfiles, ProfilesPath);
 
     public static void ExportToFile(List<DisplayProfile> customProfiles, string filePath)
     {
@@ -209,8 +240,7 @@ public static class ProfileStore
 
     public static List<DisplayProfile> ImportFromFile(string filePath)
     {
-        var loaded = JsonSerializer.Deserialize<List<DisplayProfile>>(File.ReadAllText(filePath), JsonOpts);
-        if (loaded == null) return new List<DisplayProfile>();
+        var loaded = ReadProfiles(filePath);
         return loaded.Where(p => string.IsNullOrEmpty(p.SystemAction) && p.Paths.Count > 0).ToList();
     }
 }

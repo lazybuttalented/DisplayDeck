@@ -1,6 +1,9 @@
 using System;
 using System.Linq;
-using System.Threading;
+using System.Reflection;
+using System.Collections.Generic;
+using System.IO;
+using DisplayDeck.Models;
 using System.Windows;
 using DisplayDeck.Services;
 
@@ -8,74 +11,51 @@ namespace DisplayDeck;
 
 public partial class App : Application
 {
+    internal static string AppVersion { get; } =
+        typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? typeof(App).Assembly.GetName().Version!.ToString(3);
+
     private SingleInstanceService? _singleInstance;
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
 
-        L10n.Load();
-        ThemeService.ApplyTheme(L10n.Settings.Theme);
-        var customProfiles = ProfileStore.LoadCustomProfiles();
-        var allProfiles = customProfiles.Concat(ProfileStore.GetUniversalPresets()).ToList();
-
-        // Optional headless CLI mode (bypasses single-instance lock so shortcuts & Stream Deck always work):
-        // DisplayDeck.exe --mode extend | primary | clone | <profile-id-or-name>
-        // DisplayDeck.exe --apply "<profile name or id>"
-        if (e.Args.Length >= 2)
+        if (e.Args is ["--version"])
         {
-            string flag = e.Args[0].ToLowerInvariant();
-            string arg = e.Args[1];
+            Console.WriteLine($"DisplayDeck v{AppVersion} (.NET {Environment.Version})");
+            Shutdown(0);
+            return;
+        }
+
+        List<DisplayProfile> customProfiles;
+        try
+        {
+            L10n.Load();
+            ThemeService.ApplyTheme(L10n.Settings.Theme);
+            Directory.CreateDirectory(ProfileStore.DataDir);
+            customProfiles = ProfileStore.LoadCustomProfiles();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            AppDialog.Alert(null, L10n.T("dlg.errorTitle"), ex.Message, AppDialogKind.Error);
+            Shutdown(1);
+            return;
+        }
+        if (e.Args.Length >= 2 && ProfileCommand.IsCommand(e.Args[0]))
+        {
             try
             {
-                if (flag == "--mode")
-                {
-                    string key = arg.ToLowerInvariant();
-                    if (key is "extend" or "primary" or "clone")
-                    {
-                        var msg = DisplayEngine.ApplySystemPreset(key);
-                        ProfileStore.Log($"[CLI --mode {key}] {msg}");
-                        Shutdown(0);
-                        return;
-                    }
-                    var match = allProfiles.FirstOrDefault(x =>
-                        x.Id.Equals(arg, StringComparison.OrdinalIgnoreCase) ||
-                        x.Name.Equals(arg, StringComparison.OrdinalIgnoreCase));
-                    if (match == null) throw new Exception($"Profile not found: {arg}");
-                    var res = DisplayEngine.ApplyProfile(match);
-                    if (match.IncludeBrightnessAndColor)
-                    {
-                        Thread.Sleep(550);
-                        MonitorControlService.ApplySavedBrightnessAndColor(match.Paths);
-                    }
-                    ProfileStore.Log($"[CLI --mode {arg}] {match.Name}: {res}");
-                    Shutdown(0);
-                    return;
-                }
-                if (flag == "--apply")
-                {
-                    var match = allProfiles.FirstOrDefault(x =>
-                        x.Id.Equals(arg, StringComparison.OrdinalIgnoreCase) ||
-                        x.Name.Equals(arg, StringComparison.OrdinalIgnoreCase));
-                    if (match == null) throw new Exception($"Profile not found: {arg}");
-                    var res = DisplayEngine.ApplyProfile(match);
-                    if (match.IncludeBrightnessAndColor)
-                    {
-                        Thread.Sleep(550);
-                        MonitorControlService.ApplySavedBrightnessAndColor(match.Paths);
-                    }
-                    ProfileStore.Log($"[CLI --apply {arg}] {match.Name}: {res}");
-                    Shutdown(0);
-                    return;
-                }
+                var result = ProfileCommand.Apply(e.Args[0], e.Args[1], customProfiles);
+                ProfileStore.Log($"[CLI {e.Args[0]} {e.Args[1]}] {result}");
+                Shutdown(0);
             }
             catch (Exception ex)
             {
                 ProfileStore.Log($"[CLI ERROR] {ex.Message}");
                 AppDialog.Alert(null, L10n.T("dlg.errorTitle"), $"Failed to switch display profile:\n{ex.Message}", AppDialogKind.Error);
                 Shutdown(1);
-                return;
             }
+            return;
         }
 
         // Single-instance check for GUI mode: wake existing window if already running
@@ -93,6 +73,7 @@ public partial class App : Application
         bool startMinimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
         var win = new MainWindow(customProfiles, startMinimized);
         MainWindow = win;
+        _singleInstance.ListenForUninstall(() => Dispatcher.BeginInvoke(new Action(win.ExitForUninstall)));
         win.Show();
     }
 

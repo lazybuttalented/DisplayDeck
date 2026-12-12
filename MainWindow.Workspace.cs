@@ -762,7 +762,33 @@ public partial class MainWindow
         finally
         {
             _isApplyingProfile = false;
+            if (_exitAfterDisplaySwitch) ExitApplication();
         }
+    }
+
+    // Persist the proposed list first so failed writes never leave phantom edits in the UI.
+    private bool CommitProfiles(List<DisplayProfile> next)
+    {
+        try
+        {
+            ProfileStore.SaveCustomProfiles(next);
+            _customProfiles = next;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppDialog.Alert(this, L10n.T("dlg.errorTitle"), ex.Message, AppDialogKind.Error);
+            return false;
+        }
+    }
+
+    private bool CommitEdit(DisplayProfile original, DisplayProfile edited)
+    {
+        var next = _customProfiles.ToList();
+        int index = next.IndexOf(original);
+        if (index < 0) return false; // Deleted or changed while hardware was being queried.
+        next[index] = edited;
+        return CommitProfiles(next);
     }
 
     private void TogglePinProfile(DisplayProfile prof)
@@ -772,10 +798,11 @@ public partial class MainWindow
             ShowToast(L10n.T("toast.pinLimit"));
             return;
         }
-        prof.IsPinned = !prof.IsPinned;
-        ProfileStore.SaveCustomProfiles(_customProfiles);
+        var edited = prof.CopyForEdit();
+        edited.IsPinned = !prof.IsPinned;
+        if (!CommitEdit(prof, edited)) return;
         RefreshAll();
-        ShowToast(L10n.F(prof.IsPinned ? "toast.pinned" : "toast.unpinned", prof.Name));
+        ShowToast(L10n.F(edited.IsPinned ? "toast.pinned" : "toast.unpinned", prof.Name));
     }
 
     private async void SaveCurrent_Click(object sender, RoutedEventArgs e)
@@ -826,8 +853,7 @@ public partial class MainWindow
                     UpdatedAt = now,
                     Paths = currentPaths
                 };
-                _customProfiles.Add(newProf);
-                ProfileStore.SaveCustomProfiles(_customProfiles);
+                if (!CommitProfiles(_customProfiles.Append(newProf).ToList())) return;
                 RegisterAllGlobalHotkeys(showConflictToast: true);
                 ProfileStore.Log($"[GUI Save] Saved '{newProf.Name}' ({currentPaths.Count} paths, brightColor={newProf.IncludeBrightnessAndColor})");
                 RefreshAll();
@@ -851,9 +877,11 @@ public partial class MainWindow
             if (prof.IncludeBrightnessAndColor)
                 await Task.Run(() => MonitorControlService.CaptureBrightnessAndColorIntoPaths(fresh));
 
+            var original = prof;
+            prof = original.CopyForEdit();
             prof.Paths = fresh;
             prof.UpdatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
-            ProfileStore.SaveCustomProfiles(_customProfiles);
+            if (!CommitEdit(original, prof)) return;
             ProfileStore.Log($"[GUI Update] Updated '{prof.Name}' ({prof.Paths.Count} paths)");
             RefreshAll();
             ShowToast(L10n.F("toast.updated", prof.Name));
@@ -880,26 +908,36 @@ public partial class MainWindow
 
         if (dlg.ShowDialog() == true)
         {
-            bool newlyEnabledBrightColor = dlg.IncludeBrightnessAndColor && !prof.IncludeBrightnessAndColor;
-            prof.Name = dlg.ProfileName;
-            prof.Subtitle = dlg.ProfileSubtitle;
-            prof.AccentTag = dlg.SelectedAccent;
-            prof.IncludeBrightnessAndColor = dlg.IncludeBrightnessAndColor;
-            prof.HotkeyMods = dlg.HotkeyMods;
-            prof.HotkeyVk = dlg.HotkeyVk;
-
-            if (newlyEnabledBrightColor && prof.Paths.Count > 0)
+            var original = prof;
+            prof = original.CopyForEdit();
+            try
             {
-                await Task.Run(() => MonitorControlService.CaptureBrightnessAndColorIntoPaths(prof.Paths));
+                bool newlyEnabledBrightColor = dlg.IncludeBrightnessAndColor && !prof.IncludeBrightnessAndColor;
+                prof.Name = dlg.ProfileName;
+                prof.Subtitle = dlg.ProfileSubtitle;
+                prof.AccentTag = dlg.SelectedAccent;
+                prof.IncludeBrightnessAndColor = dlg.IncludeBrightnessAndColor;
+                prof.HotkeyMods = dlg.HotkeyMods;
+                prof.HotkeyVk = dlg.HotkeyVk;
+
+                if (newlyEnabledBrightColor && prof.Paths.Count > 0)
+                {
+                    await Task.Run(() => MonitorControlService.CaptureBrightnessAndColorIntoPaths(prof.Paths));
+                }
+
+                if (dlg.PinToHero && !prof.IsPinned && _customProfiles.Count(p => p.IsPinned) >= 3)
+                    ShowToast(L10n.T("toast.pinLimit"));
+                else
+                    prof.IsPinned = dlg.PinToHero;
+
+                prof.UpdatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
+                if (!CommitEdit(original, prof)) return;
             }
-
-            if (dlg.PinToHero && !prof.IsPinned && _customProfiles.Count(p => p.IsPinned) >= 3)
-                ShowToast(L10n.T("toast.pinLimit"));
-            else
-                prof.IsPinned = dlg.PinToHero;
-
-            prof.UpdatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
-            ProfileStore.SaveCustomProfiles(_customProfiles);
+            catch (Exception ex)
+            {
+                AppDialog.Alert(this, L10n.T("dlg.errorTitle"), ex.Message, AppDialogKind.Error);
+                return;
+            }
             RegisterAllGlobalHotkeys(showConflictToast: true);
             RefreshAll();
             ShowToast(L10n.F("toast.renamed", prof.Name));
@@ -911,8 +949,8 @@ public partial class MainWindow
         if (!AppDialog.Confirm(this, L10n.T("confirm.deleteTitle"), L10n.F("confirm.delete", prof.Name), L10n.T("confirm.deleteBtn"), isDanger: true))
             return;
 
-        _customProfiles.Remove(prof);
-        ProfileStore.SaveCustomProfiles(_customProfiles);
+        var next = _customProfiles.ToList();
+        if (!next.Remove(prof) || !CommitProfiles(next)) return;
         RegisterAllGlobalHotkeys(showConflictToast: false);
         ProfileStore.Log($"[GUI Delete] Deleted '{prof.Name}'");
         RefreshAll();
@@ -928,8 +966,15 @@ public partial class MainWindow
         };
         if (sfd.ShowDialog() == true)
         {
-            ProfileStore.ExportToFile(_customProfiles, sfd.FileName);
-            ShowToast(L10n.F("toast.exported", System.IO.Path.GetFileName(sfd.FileName)));
+            try
+            {
+                ProfileStore.ExportToFile(_customProfiles, sfd.FileName);
+                ShowToast(L10n.F("toast.exported", System.IO.Path.GetFileName(sfd.FileName)));
+            }
+            catch (Exception ex)
+            {
+                AppDialog.Alert(this, L10n.T("dlg.errorTitle"), ex.Message, AppDialogKind.Error);
+            }
         }
     }
 
@@ -947,10 +992,10 @@ public partial class MainWindow
                     item.Id = "custom-" + Guid.NewGuid().ToString("N")[..8];
                     item.Category = "custom";
                     item.IsPinned = false;
-                    _customProfiles.Add(item);
                     added++;
                 }
-                ProfileStore.SaveCustomProfiles(_customProfiles);
+                var merged = _customProfiles.Concat(imported).ToList();
+                if (!CommitProfiles(merged)) return;
                 RegisterAllGlobalHotkeys(showConflictToast: false);
                 RefreshAll();
                 ShowToast(L10n.F("toast.imported", added));

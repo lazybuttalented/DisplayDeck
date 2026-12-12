@@ -27,13 +27,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup .NET 9 SDK
+      - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '9.0.x'
+          dotnet-version: '10.0.x'
 
       - name: Restore
         run: dotnet restore DisplayDeck.csproj
 
       - name: Build (Release, warnings as errors)
         run: dotnet build DisplayDeck.csproj -c Release --no-restore -warnaserror
+
+      - name: Test profiles and WPF
+        run: dotnet run --project Tests/Checks.csproj -c Release

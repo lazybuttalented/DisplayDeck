@@ -192,6 +192,15 @@ public partial class MainWindow : Window
         Focus();
     }
 
+    private bool _exitAfterDisplaySwitch;
+
+    internal void ExitForUninstall()
+    {
+        // Let the current confirmation/rollback finish before releasing the UI.
+        if (_isApplyingProfile) _exitAfterDisplaySwitch = true;
+        else ExitApplication();
+    }
+
     public void ExitApplication()
     {
         _allowRealExit = true;
@@ -328,6 +337,7 @@ public partial class MainWindow : Window
         _systemPresets = ProfileStore.GetUniversalPresets();
 
         Title = L10n.IsEnglish ? "DisplayDeck — Display Workspace" : "DisplayDeck — 多屏场景控制台";
+        VersionBtn.ToolTip = L10n.T("header.versionTip");
         AppBadgeText.Text = L10n.T("app.badge");
         HeaderRefreshText.Text = L10n.T("header.refresh");
         HeaderLogBtn.Content = L10n.T("header.log");
@@ -1081,6 +1091,11 @@ public partial class MainWindow : Window
         MaxIconPath.Data = Geometry.Parse(isMax
             ? "M 2.8,2.2 V 2.0 A 1.4,1.4 0 0 1 4.2,0.6 H 8.0 A 1.4,1.4 0 0 1 9.4,2.0 V 5.8 A 1.4,1.4 0 0 1 8.0,7.2 H 7.8 M 2.0,2.8 H 6.4 A 1.4,1.4 0 0 1 7.8,4.2 V 8.0 A 1.4,1.4 0 0 1 6.4,9.4 H 2.0 A 1.4,1.4 0 0 1 0.6,8.0 V 4.2 A 1.4,1.4 0 0 1 2.0,2.8 Z"
             : "M 2.3,0.6 H 7.7 A 1.7,1.7 0 0 1 9.4,2.3 V 7.7 A 1.7,1.7 0 0 1 7.7,9.4 H 2.3 A 1.7,1.7 0 0 1 0.6,7.7 V 2.3 A 1.7,1.7 0 0 1 2.3,0.6 Z");
+    }
+
+    private void Version_Click(object sender, RoutedEventArgs e)
+    {
+        ShowToast($"DisplayDeck v{App.AppVersion}");
     }
 
     private void Header_MouseDown(object sender, MouseButtonEventArgs e)

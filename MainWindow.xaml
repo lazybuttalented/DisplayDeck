@@ -46,20 +46,35 @@
 
                     <!-- Brand Logo -->
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Width="34" Height="34" CornerRadius="8" Margin="0,0,10,0">
-                            <Border.Background>
-                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                    <GradientStop Color="#5F64FD" Offset="0"/>
-                                    <GradientStop Color="#434AF9" Offset="1"/>
-                                </LinearGradientBrush>
-                            </Border.Background>
-                            <Grid>
-                                <Border Width="18" Height="12" CornerRadius="2" BorderBrush="#FFFFFF" BorderThickness="1.8"
-                                        HorizontalAlignment="Left" VerticalAlignment="Top" Margin="5,7,0,0"/>
-                                <Border Width="12" Height="10" CornerRadius="2" Background="#FFFFFF"
-                                        HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,5,7"/>
-                            </Grid>
-                        </Border>
+                        <Button x:Name="VersionBtn" Margin="0,0,10,0" Padding="0" Click="Version_Click"
+                                AutomationProperties.Name="{Binding ToolTip, RelativeSource={RelativeSource Self}}">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource GhostBtn}">
+                                    <Style.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter Property="Opacity" Value="0.9"/>
+                                        </Trigger>
+                                        <Trigger Property="IsPressed" Value="True">
+                                            <Setter Property="Opacity" Value="0.75"/>
+                                        </Trigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                            <Border Width="34" Height="34" CornerRadius="8">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                        <GradientStop Color="#5F64FD" Offset="0"/>
+                                        <GradientStop Color="#434AF9" Offset="1"/>
+                                    </LinearGradientBrush>
+                                </Border.Background>
+                                <Grid>
+                                    <Border Width="18" Height="12" CornerRadius="2" BorderBrush="#FFFFFF" BorderThickness="1.8"
+                                            HorizontalAlignment="Left" VerticalAlignment="Top" Margin="5,7,0,0"/>
+                                    <Border Width="12" Height="10" CornerRadius="2" Background="#FFFFFF"
+                                            HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,5,7"/>
+                                </Grid>
+                            </Border>
+                        </Button>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock Text="Display" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}"/>
                             <TextBlock Text="Deck" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource BrandBrush}"/>

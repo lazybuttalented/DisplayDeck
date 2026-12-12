@@ -17,14 +17,14 @@ Please use the **Bug report** issue template and include:
 
 ## Development setup
 
-1. Install the [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0) on Windows 10/11 x64.
-2. Open `DisplayDeck.sln` in Visual Studio 2022 / Rider, or build from the CLI:
+1. Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) on Windows 10/11 x64.
+2. Open `DisplayDeck.sln` in Visual Studio 2026 / Rider, or build from the CLI:
 
    ```powershell
    dotnet build DisplayDeck.csproj -c Debug
    ```
 
-3. Run `bin\Debug\net9.0-windows\DisplayDeck.exe`.
+3. Run `bin\Debug\net10.0-windows\DisplayDeck.exe`.
 
 > [!WARNING]
 > DisplayDeck calls `SetDisplayConfig` and changes your real display layout. Keep the
@@ -55,3 +55,13 @@ See the **Architecture** section in [README.md](README.md).
 ## License
 
 By contributing, you agree that your contributions will be licensed under the [MIT License](LICENSE).
+
+## Windows packaging checks
+
+Use PowerShell 7 with the x64 .NET 10 SDK and Windows .NET Framework 4.8. The installer uses the system WPF runtime so it can start without modern .NET. Its two application payloads target .NET 10.
+
+    dotnet run --project Tests/Checks.csproj -c Release
+    ./Installer/Build.ps1
+    powershell.exe -NoProfile -STA -File Tests/Installer.ps1
+
+The installer checks extract to a fresh directory under artifacts. They do not modify HKLM or system shortcuts. Before publishing, use a clean x64 Windows VM to test UAC, the Microsoft runtime installer, standard installation, upgrading, uninstalling and reboot cleanup. Verify display topology, HDR, brightness and rollback on real hardware.

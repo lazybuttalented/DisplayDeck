@@ -39,6 +39,8 @@ public class SavedPath
     public int? SavedBrightness { get; set; }
     public string? SavedColorProfile { get; set; }
 
+    internal SavedPath Copy() => (SavedPath)MemberwiseClone();
+
     public double RefreshHz => RefreshDen > 0 ? Math.Round((double)RefreshNum / RefreshDen, 1) : 60.0;
     public bool IsPortrait => Rotation == 2 || Rotation == 4;
     public uint LogicalWidth => IsPortrait ? SrcHeight : SrcWidth;
@@ -47,6 +49,13 @@ public class SavedPath
 
 public class DisplayProfile
 {
+    internal DisplayProfile CopyForEdit()
+    {
+        var copy = (DisplayProfile)MemberwiseClone();
+        copy.Paths = Paths.ConvertAll(path => path.Copy());
+        return copy;
+    }
+
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..8];
     public string Name { get; set; } = "";
     public string Subtitle { get; set; } = "";

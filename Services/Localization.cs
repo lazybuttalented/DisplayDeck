@@ -28,11 +28,12 @@ public static class L10n
 
     public static AppSettings Settings { get; private set; } = new();
     public static string CurrentLang => Settings.Language;
-    public static bool IsEnglish => CurrentLang.Equals("en", StringComparison.OrdinalIgnoreCase);
+    public static bool IsEnglish => string.Equals(CurrentLang, "en", StringComparison.OrdinalIgnoreCase);
 
     private static readonly Dictionary<string, (string Zh, string En)> Dict = new()
     {
         ["app.badge"] = ("多屏场景台", "Display Workspace"),
+        ["header.versionTip"] = ("查看版本号", "Show version"),
         ["header.refresh"] = ("刷新状态", "Refresh"),
         ["header.log"] = ("日志", "Logs"),
         ["header.langToggle"] = ("EN", "中文"),
@@ -261,9 +262,14 @@ public static class L10n
         {
             if (File.Exists(SettingsPath))
             {
-                var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsPath), JsonOpts);
+                var s = JsonSerializer.Deserialize<AppSettings>(ProfileStore.ReadSnapshot(SettingsPath), JsonOpts);
                 if (s != null)
                 {
+                    s.Language ??= "zh";
+                    s.Theme ??= "system";
+                    s.DisplayMode ??= "regular";
+                    s.LaunchScreenMode ??= "cursor";
+                    s.LaunchMonitorUid ??= "";
                     s.PersistedBrightnessCaps = s.PersistedBrightnessCaps != null
                         ? new Dictionary<string, int>(s.PersistedBrightnessCaps, StringComparer.OrdinalIgnoreCase)
                         : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -274,11 +280,25 @@ public static class L10n
                 }
             }
         }
-        catch (Exception ex)
+        catch (JsonException ex)
         {
             string? backup = ProfileStore.BackupCorruptFile(SettingsPath);
+            if (backup == null) throw new IOException($"Cannot preserve {SettingsPath}", ex);
             ProfileStore.Log($"Failed to load settings.json: {ex.Message}" +
                 (backup != null ? $" — original preserved as {Path.GetFileName(backup)}" : ""));
+        }
+
+        // Apply setup's choice once. Later settings changes take precedence.
+        string pending = Path.Combine(ProfileStore.DataDir, "DisplayDeck.initial-mode");
+        if (File.Exists(pending))
+        {
+            var mode = ProfileStore.ReadSnapshot(pending).Trim();
+            if (mode is "regular" or "minimal")
+            {
+                Settings.DisplayMode = mode;
+                ProfileStore.WriteAllTextAtomic(SettingsPath, JsonSerializer.Serialize(Settings, JsonOpts));
+                File.Delete(pending);
+            }
         }
     }
 

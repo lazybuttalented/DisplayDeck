@@ -32,6 +32,17 @@ public sealed class SingleInstanceService : IDisposable
     private Mutex? _mutex;
     private CancellationTokenSource? _cts;
     private bool _ownsMutex;
+    private EventWaitHandle? _exitEvent;
+    private RegisteredWaitHandle? _exitRegistration;
+
+    internal void ListenForUninstall(Action exit)
+    {
+        // PID-specific: other installations and portable copies must not be shut down.
+        _exitEvent = new EventWaitHandle(false, EventResetMode.AutoReset,
+            $@"Local\DisplayDeck.Uninstall.{Environment.ProcessId}");
+        _exitRegistration = ThreadPool.RegisterWaitForSingleObject(_exitEvent,
+            (_, _) => exit(), null, Timeout.Infinite, executeOnlyOnce: true);
+    }
 
     public bool TryAcquire(Action onActivateRequested)
     {
@@ -75,13 +86,15 @@ public sealed class SingleInstanceService : IDisposable
                     PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
 
                 await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
-                using var reader = new StreamReader(server, Encoding.UTF8);
-                string? msg = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(msg) && msg.Contains("ACTIVATE", StringComparison.OrdinalIgnoreCase))
-                {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(2));
+                byte[] command = new byte[8];
+                await server.ReadExactlyAsync(command, timeout.Token).ConfigureAwait(false);
+                if (command.AsSpan().SequenceEqual("ACTIVATE"u8))
                     onActivateRequested();
-                }
             }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+            catch (EndOfStreamException) { }
             catch (OperationCanceledException)
             {
                 break;
@@ -97,6 +110,8 @@ public sealed class SingleInstanceService : IDisposable
 
     public void Dispose()
     {
+        _exitRegistration?.Unregister(null);
+        _exitEvent?.Dispose();
         try { _cts?.Cancel(); } catch { }
         try { _cts?.Dispose(); } catch { }
         _cts = null;

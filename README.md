@@ -8,7 +8,7 @@
 
 English | [简体中文](README_ZH.md)
 
-A lightweight, native Windows multi-monitor scene switcher and profile manager built with **.NET 9 WPF** and the **Windows CCD (`SetDisplayConfig`) API** — zero third-party NuGet dependencies.
+A lightweight, native Windows multi-monitor scene switcher and profile manager built with **.NET 10 WPF** and the **Windows CCD (`SetDisplayConfig`) API** — zero third-party NuGet dependencies.
 
 Designed for multi-monitor desks, high-refresh HDR gaming monitors, laptops with external displays, vertical side screens, and hybrid dGPU + iGPU / IP-KVM setups.
 
@@ -31,28 +31,37 @@ Designed for multi-monitor desks, high-refresh HDR gaming monitors, laptops with
 
 ## Download
 
-Grab the latest build from the [**Releases**](https://github.com/lazybuttalented/DisplayDeck/releases) page:
+**[Download setup for Windows x64](https://github.com/lazybuttalented/DisplayDeck/releases/latest/download/DisplayDeck-Setup.exe)** · [All downloads and checksums](https://github.com/lazybuttalented/DisplayDeck/releases/latest)
 
-| Package | Size | Requirements |
-|---------|------|--------------|
-| `DisplayDeck.exe` | ~71 MB | **None** — standalone single EXE, download and double-click directly (recommended) |
-| `DisplayDeck-vX.Y.Z-win-x64-portable.zip` | ~71 MB | **None** — same self-contained single EXE packaged in a ZIP |
-| `DisplayDeck-vX.Y.Z-win-x64-net9.zip` | Small | [.NET 9 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/9.0) must be installed |
+| File | When to use it |
+| --- | --- |
+| `DisplayDeck-Setup.exe` (~73 MiB) | Recommended. Install DisplayDeck or extract an offline portable copy. |
+| [DisplayDeck.exe](https://github.com/lazybuttalented/DisplayDeck/releases/latest/download/DisplayDeck.exe) or `*-portable.zip` | Run from a writable folder with .NET 10 included. |
+| `*-net10.zip` (under 1 MB) | For PCs with the [.NET 10 Desktop Runtime x64](https://dotnet.microsoft.com/download/dotnet/10.0). Keep the extracted files together. |
 
-Run `DisplayDeck.exe` directly (or unzip a ZIP package anywhere, e.g. `D:\Tools\DisplayDeck\`). No installer, no admin rights required. Verify downloads against `SHA256SUMS.txt` if desired.
+### Setup and first launch
 
-> [!NOTE]
-> **Windows SmartScreen warning:** release binaries are not code-signed, so on first launch Windows may show
-> *"Windows protected your PC"*. Click **More info → Run anyway**. You can also right-click the downloaded ZIP →
-> **Properties → Unblock** before extracting. If you'd rather not trust a binary, [build from source](#build-from-source).
+Setup uses Chinese for Chinese Windows display languages and English otherwise. Select **Get started**, choose the regular or minimal interface, then pick an installation type. On the last page, choose the destination and whether to create a desktop shortcut.
 
-### Where are my profiles stored?
+| Welcome | Installation type |
+| --- | --- |
+| ![Welcome to DisplayDeck](docs/screenshots/welcome-en.png) | ![Three installation options](docs/screenshots/scopes-en.png) |
 
-- **Portable mode (default):** `data\` next to `DisplayDeck.exe` — move the folder and your profiles come with it.
-- **Fallback:** if that folder isn't writable (e.g. under `C:\Program Files`), DisplayDeck uses `%APPDATA%\DisplayDeck\`.
+| Option | Default destination | Permissions |
+| --- | --- | --- |
+| Just for me (default) | `%LOCALAPPDATA%\Programs\DisplayDeck` | Normally no elevation in the default folder |
+| All users | `%ProgramFiles%\DisplayDeck` | Administrator approval |
+| Portable | Empty `DisplayDeck Portable` folder on the desktop | No elevation. Desktop shortcut is opt-in. |
 
-The folder contains `profiles.json`, `settings.json` and `displaydeck.log`. If a file ever becomes unreadable,
-it is preserved as `*.corrupt-<timestamp>.json` instead of being overwritten.
+The first two options use the shared runtime. If prompted, select **Get runtime**, run the Microsoft installer and return to setup. This step may require administrator approval. Select **Open DisplayDeck** when installation finishes. Launch at startup is off by default. Click the icon at the top left of the main window to see the version.
+
+### Profiles, migration and removal
+
+- **Installed copies** store each account’s data in `%APPDATA%\DisplayDeck` by default. A custom data folder is a fixed path and must be writable by its users.
+- **Portable copies** use `data\` beside the executable and fall back to `%APPDATA%\DisplayDeck` if needed. To migrate, exit from the tray, back up both folders and copy `profiles.json` and `settings.json` to the new data folder. Setup does not migrate old profiles automatically.
+- **Uninstall** from Windows Installed apps or run `Uninstall.exe`. It closes the matching instance. Confirmation deletes profiles, settings, backups and logs in the displayed folder by default. Select **Keep user files and settings** to retain them. The shared runtime stays installed. For portable copies, back up your data and delete the folder and shortcut.
+
+> Release files are unsigned and Windows may show a SmartScreen prompt. Compare `Get-FileHash .\DisplayDeck-Setup.exe -Algorithm SHA256` with `SHA256SUMS.txt` from the same release.
 
 ---
 
@@ -112,7 +121,7 @@ DisplayDeck.exe --minimized
 
 ### Prerequisites
 - Windows 10 / Windows 11 (x64)
-- [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0)
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
 
 ### Build
 
@@ -120,9 +129,16 @@ DisplayDeck.exe --minimized
 dotnet build DisplayDeck.csproj -c Release
 ```
 
-Or open `DisplayDeck.sln` in Visual Studio 2022 / JetBrains Rider.
+Or open `DisplayDeck.sln` in Visual Studio 2026 / JetBrains Rider.
 
-The compiled framework-dependent output is placed in `bin\Release\net9.0-windows\` (requires the whole folder plus the .NET 9 Desktop Runtime if copied to another PC).
+The compiled framework-dependent output is placed in `bin\Release\net10.0-windows\` (requires the whole folder plus the .NET 10 Desktop Runtime if copied to another PC).
+
+### Build the installer
+
+```powershell
+pwsh -NoProfile -File ./Installer/Build.ps1
+# artifacts/DisplayDeck-Setup.exe
+```
 
 ### Publish a Standalone Portable EXE
 
@@ -140,7 +156,7 @@ dotnet publish DisplayDeck.csproj -c Release -r win-x64 --self-contained true `
 
 The standalone executable is written to `publish\portable\DisplayDeck.exe` (use `-r win-arm64` for ARM64 Windows).
 
-Push a version tag (`v1.0.0`, etc.) to trigger the included GitHub Actions workflow (`.github/workflows/release.yml`), which automatically publishes a lightweight `.NET 9` ZIP, a self-contained portable single-file EXE ZIP and `SHA256SUMS.txt`. Every push / pull request is also built by `.github/workflows/build.yml`.
+Push a version tag (`v1.1.0`, etc.) to trigger the included GitHub Actions workflow (`.github/workflows/release.yml`), which automatically publishes the setup wizard, a lightweight `.NET 10` ZIP, a portable EXE and ZIP and `SHA256SUMS.txt`. Every push / pull request is also built by `.github/workflows/build.yml`.
 
 ---
 

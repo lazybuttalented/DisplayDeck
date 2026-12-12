@@ -23,13 +23,19 @@ public static class StartupService
         return exe;
     }
 
+    private static bool IsCurrentApp(string? value)
+    {
+        var command = value?.Trim();
+        return string.Equals(command, $"\"{GetExecutablePath()}\" --minimized", StringComparison.OrdinalIgnoreCase);
+    }
+
     public static bool IsEnabled()
     {
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
             var val = key?.GetValue(ValueName) as string;
-            return !string.IsNullOrWhiteSpace(val);
+            return IsCurrentApp(val);
         }
         catch
         {
@@ -52,7 +58,7 @@ public static class StartupService
             }
             else
             {
-                if (key.GetValue(ValueName) != null)
+                if (IsCurrentApp(key.GetValue(ValueName) as string))
                     key.DeleteValue(ValueName, throwOnMissingValue: false);
             }
             return true;

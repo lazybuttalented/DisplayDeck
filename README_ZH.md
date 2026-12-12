@@ -8,7 +8,7 @@
 
 [English](README.md) | 简体中文
 
-一款轻量、原生的 Windows 多显示器场景切换与配置管理工具，基于 **.NET 9 WPF** 与 **Windows CCD (`SetDisplayConfig`) 底层显示 API** 构建，零外部 NuGet 依赖。
+一款轻量、原生的 Windows 多显示器场景切换与配置管理工具，基于 **.NET 10 WPF** 与 **Windows CCD (`SetDisplayConfig`) 底层显示 API** 构建，零外部 NuGet 依赖。
 
 专为多屏工作站、高刷 HDR 游戏主屏、笔记本外接多屏、竖屏副屏以及独显 + 核显混合输出 / IP-KVM 场景打造。
 
@@ -31,26 +31,37 @@
 
 ## 下载与使用
 
-前往 [**Releases**](https://github.com/lazybuttalented/DisplayDeck/releases) 页面下载最新版本：
+**[下载 Windows x64 安装器](https://github.com/lazybuttalented/DisplayDeck/releases/latest/download/DisplayDeck-Setup.exe)** · [全部版本与校验值](https://github.com/lazybuttalented/DisplayDeck/releases/latest)
 
-| 发布文件 | 体积 | 运行要求 |
-|----------|------|----------|
-| `DisplayDeck.exe` | 约 71 MB | **无** —— 独立单文件 EXE，下载后免解压直接双击运行（推荐） |
-| `DisplayDeck-vX.Y.Z-win-x64-portable.zip` | 约 71 MB | **无** —— 与上方相同的自包含单文件 EXE（ZIP 压缩包） |
-| `DisplayDeck-vX.Y.Z-win-x64-net9.zip` | 很小 | 需先安装 [.NET 9 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/9.0) |
+| 文件 | 适用场景 |
+| --- | --- |
+| `DisplayDeck-Setup.exe`（约 73 MiB） | 推荐。可安装到电脑，也可离线解压便携版。 |
+| [DisplayDeck.exe](https://github.com/lazybuttalented/DisplayDeck/releases/latest/download/DisplayDeck.exe) 或 `*-portable.zip` | 内置 .NET 10，放到可写目录即可运行。 |
+| `*-net10.zip`（小于 1 MB） | 已安装 [.NET 10 桌面运行时 x64](https://dotnet.microsoft.com/download/dotnet/10.0) 的电脑。请保留解压后的完整目录。 |
 
-直接运行 `DisplayDeck.exe`（或将 ZIP 解压到任意目录，如 `D:\Tools\DisplayDeck\` 后运行），无需安装、无需管理员权限。可使用 `SHA256SUMS.txt` 校验下载文件。
+### 安装与首次启动
 
-> [!NOTE]
-> **Windows SmartScreen 提示：** 发布的程序未进行代码签名，首次运行时 Windows 可能提示「Windows 已保护你的电脑」。
-> 点击 **更多信息 → 仍要运行** 即可；也可以在解压前右键 ZIP → **属性 → 解除锁定**。如不放心，可[从源码自行编译](#从源码编译与自动发布)。
+向导根据 Windows 显示语言自动选择中文或英文。点击 **开始设置**，选择常规或极简模式，再选择安装方式。最后可修改位置并选择是否创建桌面快捷方式。
 
-### 配置保存在哪里？
+| 欢迎页 | 安装方式 |
+| --- | --- |
+| ![欢迎使用 DisplayDeck](docs/screenshots/welcome-zh.png) | ![三种安装方式](docs/screenshots/scopes-zh.png) |
 
-- **便携模式（默认）：** 保存在 `DisplayDeck.exe` 同级的 `data\` 目录，整个文件夹拷走配置也跟着走。
-- **自动回退：** 若程序所在目录不可写（如放在 `C:\Program Files` 下），则自动改用 `%APPDATA%\DisplayDeck\`。
+| 安装方式 | 默认位置 | 权限 |
+| --- | --- | --- |
+| 仅为当前用户安装（默认） | `%LOCALAPPDATA%\Programs\DisplayDeck` | 默认目录通常无需管理员权限 |
+| 为所有用户安装 | `%ProgramFiles%\DisplayDeck` | 需要管理员权限 |
+| 独立便携版 | 桌面上的 `DisplayDeck Portable` 空目录 | 无需管理员权限，桌面快捷方式默认关闭 |
 
-目录内包含 `profiles.json`、`settings.json` 与 `displaydeck.log`。若配置文件损坏无法读取，原文件会被保留为 `*.corrupt-<时间>.json`，不会被覆盖。
+前两种方式使用共享运行时。若向导提示缺少运行时，点击 **下载运行时**，完成微软安装程序后返回向导。此步骤可能需要管理员权限。安装完成后点击 **打开 DisplayDeck**。开机自启默认关闭。点击主窗口左上角图标可查看版本号。
+
+### 配置、迁移与卸载
+
+- **安装版**默认将每个账户的数据保存到 `%APPDATA%\DisplayDeck`。自定义数据目录是固定路径，使用者需有写权限。
+- **便携版**优先使用程序旁的 `data\`，无法写入时回退到 `%APPDATA%\DisplayDeck`。从旧版迁移前，请从托盘退出并备份新旧目录，再复制 `profiles.json` 和 `settings.json`。向导不会自动迁移旧版配置。
+- **卸载安装版**可从 Windows「已安装的应用」或程序目录的 `Uninstall.exe` 启动。卸载器会自动退出对应实例。确认后默认清除所示目录中的方案、设置、备份和日志。如需保留，请勾选 **保留用户文件和配置**。共享运行时会保留。便携版无需注册卸载，备份后可直接删除其目录和快捷方式。
+
+> 发布文件未签名，Windows 可能显示 SmartScreen 提示。可用 `Get-FileHash .\DisplayDeck-Setup.exe -Algorithm SHA256` 对照同一版本的 `SHA256SUMS.txt`。
 
 ---
 
@@ -110,7 +121,7 @@ DisplayDeck.exe --minimized
 
 ### 环境要求
 - Windows 10 / Windows 11 (x64)
-- [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0)
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
 
 ### 本地编译
 
@@ -118,7 +129,14 @@ DisplayDeck.exe --minimized
 dotnet build DisplayDeck.csproj -c Release
 ```
 
-编译产物位于 `bin\Release\net9.0-windows\`（框架依赖版，复制到其他电脑需保留整个目录并安装 .NET 9 Desktop Runtime）。也可以直接用 Visual Studio 2022 / JetBrains Rider 打开 `DisplayDeck.sln`。
+编译产物位于 `bin\Release\net10.0-windows\`（框架依赖版，复制到其他电脑需保留整个目录并安装 .NET 10 Desktop Runtime）。也可以直接用 Visual Studio 2026 / JetBrains Rider 打开 `DisplayDeck.sln`。
+
+### 构建安装器
+
+```powershell
+pwsh -NoProfile -File ./Installer/Build.ps1
+# artifacts/DisplayDeck-Setup.exe
+```
 
 ### 打包免安装独立单文件（便携版）
 
@@ -139,7 +157,7 @@ dotnet publish DisplayDeck.csproj -c Release -r win-x64 --self-contained true `
 项目内置 GitHub Actions 工作流：
 
 - `.github/workflows/build.yml`：每次 push / PR 自动编译检查（`-warnaserror`）。
-- `.github/workflows/release.yml`：推送 `v*` 标签（如 `v1.0.0`）即自动构建并发布框架依赖版、免安装单文件便携版 ZIP 以及 `SHA256SUMS.txt`，版本号自动写入 exe。
+- `.github/workflows/release.yml`：推送 `v*` 标签（如 `v1.1.0`）即自动构建并发布安装器、框架依赖版 ZIP、便携版 EXE 和 ZIP 以及 `SHA256SUMS.txt`，版本号自动写入 exe。
 
 ---
 

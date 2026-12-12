@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-12
+
+- Target .NET 10 for Windows x64 and show the build version from the header icon or --version.
+- Add a bilingual setup wizard with a welcome screen, interface mode selection, per-user and all-users installation, offline portable extraction and uninstall support.
+- Leave launch at startup off by default. Offer desktop shortcuts for installed and portable copies.
+- Close the matching app during uninstall and offer to keep profiles and settings.
+- Serialize configuration replacements, preserve invalid files and commit profile edits after successful saves.
+- Reject stale monitor probes and bound the wait for incomplete instance activation messages.
+
 ## [1.0.0] - 2026-12-11
 
 ### Added
@@ -24,5 +33,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   all saves are atomic.
 - Automatic fallback to `%APPDATA%\DisplayDeck` when the folder next to the executable isn't writable.
 
-[Unreleased]: https://github.com/lazybuttalented/DisplayDeck/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/lazybuttalented/DisplayDeck/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/lazybuttalented/DisplayDeck/releases/tag/v1.1.0
 [1.0.0]: https://github.com/lazybuttalented/DisplayDeck/releases/tag/v1.0.0

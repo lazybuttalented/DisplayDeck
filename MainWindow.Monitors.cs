@@ -30,14 +30,15 @@ public partial class MainWindow
 
     private void InvalidateMonitorCache()
     {
+        _monitorsRenderGeneration++;
         _monitorHardwareCache = null;
         _inFlightMonitorProbe = null;
     }
 
-    private Task<MonitorHardwareCache> ProbeMonitorHardwareAsync(Dictionary<string, uint>? techByUid = null)
+    private async Task<MonitorHardwareCache> ProbeMonitorHardwareAsync(Dictionary<string, uint>? techByUid = null)
     {
         if (_inFlightMonitorProbe != null && !_inFlightMonitorProbe.IsCompleted)
-            return _inFlightMonitorProbe;
+            return await _inFlightMonitorProbe;
 
         var task = Task.Run(() =>
         {
@@ -51,12 +52,19 @@ public partial class MainWindow
             };
         });
         _inFlightMonitorProbe = task;
-        _ = task.ContinueWith(t =>
+        try
         {
-            if (t.Status == TaskStatus.RanToCompletion)
-                _monitorHardwareCache = t.Result;
-        }, TaskScheduler.Default);
-        return task;
+            // Resume on the dispatcher and discard stale hardware after hot-plug.
+            var result = await task;
+            if (ReferenceEquals(_inFlightMonitorProbe, task))
+                _monitorHardwareCache = result;
+            return result;
+        }
+        finally
+        {
+            if (ReferenceEquals(_inFlightMonitorProbe, task))
+                _inFlightMonitorProbe = null;
+        }
     }
 
     private async Task PrewarmMonitorCacheAsync(int delayMs = 0)
