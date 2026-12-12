@@ -12,13 +12,13 @@ A lightweight, native Windows multi-monitor scene switcher and profile manager b
 
 Designed for multi-monitor desks, high-refresh HDR gaming monitors, laptops with external displays, vertical side screens, and hybrid dGPU + iGPU / IP-KVM setups.
 
-![DisplayDeck main window](docs/screenshots/main.png)
+![DisplayDeck main window](docs/screenshots/main-en.png)
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/minimal.png" alt="Minimal Mode"></td>
-    <td><img src="docs/screenshots/monitors.png" alt="Live display inspector"></td>
-    <td><img src="docs/screenshots/rollback.png" alt="15-second auto-rollback"></td>
+    <td><img src="docs/screenshots/minimal-en.png" alt="Minimal Mode"></td>
+    <td><img src="docs/screenshots/monitors-en.png" alt="Live display inspector"></td>
+    <td><img src="docs/screenshots/rollback-en.png" alt="15-second auto-rollback"></td>
   </tr>
   <tr>
     <td align="center">Minimal Mode</td>
