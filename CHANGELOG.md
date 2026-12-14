@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-14
+
+### Fixed
+
+- Restore saved refresh rates and scaling more reliably, match identical monitors individually and retry display queries when the configuration changes.
+- Handle malformed ICC gamma data safely and map brightness to each monitor's actual DDC/CI range.
+- Reject conflicting global shortcuts and prevent repeated triggers when a key is held. F1–F24 can still be used without modifiers.
+- Keep command-line operations non-interactive, log unhandled exceptions and reduce the risk of freezes when Windows preferences change.
+- Select the initial language from Windows display settings. Use native shortcuts and a dedicated elevated action for ICC installation.
+
 ## [1.1.1] - 2026-12-12
 
 - Synchronize the uninstall smoke test with its helper process before moving the executable. The v1.1.0 release job timed out before uploading binaries.
@@ -38,7 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   all saves are atomic.
 - Automatic fallback to `%APPDATA%\DisplayDeck` when the folder next to the executable isn't writable.
 
-[Unreleased]: https://github.com/lazybuttalented/DisplayDeck/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/lazybuttalented/DisplayDeck/compare/v1.1.2...HEAD
+[1.1.2]: https://github.com/lazybuttalented/DisplayDeck/releases/tag/v1.1.2
 [1.1.1]: https://github.com/lazybuttalented/DisplayDeck/releases/tag/v1.1.1
 [1.1.0]: https://github.com/lazybuttalented/DisplayDeck/tree/v1.1.0
 [1.0.0]: https://github.com/lazybuttalented/DisplayDeck/releases/tag/v1.0.0
