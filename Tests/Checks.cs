@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -6,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using DisplayDeck;
 using DisplayDeck.Models;
 using DisplayDeck.Services;
@@ -18,9 +20,134 @@ internal static class Checks
         Console.WriteLine("PASS " + name);
     }
 
+    static byte[] BuildIccWithVcgt(uint tagCountHeader, uint vcgtOff, uint vcgtSize, byte[]? vcgtPayload = null)
+    {
+        int totalLen = Math.Max(144, vcgtPayload != null ? (int)vcgtOff + vcgtPayload.Length : 144);
+        var buf = new byte[totalLen];
+        void WriteU32(int off, uint v)
+        {
+            buf[off] = (byte)(v >> 24);
+            buf[off + 1] = (byte)(v >> 16);
+            buf[off + 2] = (byte)(v >> 8);
+            buf[off + 3] = (byte)v;
+        }
+
+        WriteU32(128, tagCountHeader);
+        buf[132] = (byte)'v';
+        buf[133] = (byte)'c';
+        buf[134] = (byte)'g';
+        buf[135] = (byte)'t';
+        WriteU32(136, vcgtOff);
+        WriteU32(140, vcgtSize);
+        if (vcgtPayload != null)
+            Array.Copy(vcgtPayload, 0, buf, (int)vcgtOff, vcgtPayload.Length);
+        return buf;
+    }
+
+    static void RunCoreLogicChecks()
+    {
+        // 1. Exclusive matching for duplicate identical monitor models (P0 2.2)
+        var luid = new DisplayEngine.LUID { LowPart = 1, HighPart = 0 };
+        var liveTargets = new List<DisplayEngine.LiveTarget>
+        {
+            new() { AdapterId = luid, AdapterPath = "gpu0", TargetId = 10, MonitorDevicePath = @"\\?\DISPLAY#DEL4123#5&aaa&0&UID1001#{e6f07b5f}" },
+            new() { AdapterId = luid, AdapterPath = "gpu0", TargetId = 11, MonitorDevicePath = @"\\?\DISPLAY#DEL4123#5&bbb&0&UID1002#{e6f07b5f}" }
+        };
+        var savedPaths = new List<SavedPath>
+        {
+            // Swapped port changed UID from UID9999 -> falls back to model DEL4123
+            new() { TargetAdapterPath = "gpu0", TargetId = 10, MonitorDevicePath = @"\\?\DISPLAY#DEL4123#5&old&0&UID9999#{e6f07b5f}" },
+            // Exact match on UID1002 should reserve target 11 FIRST so the fallback path binds exclusively to target 10
+            new() { TargetAdapterPath = "gpu0", TargetId = 11, MonitorDevicePath = @"\\?\DISPLAY#DEL4123#5&bbb&0&UID1002#{e6f07b5f}" }
+        };
+        var resolved = DisplayEngine.ResolveLiveTargets(savedPaths, liveTargets);
+        Assert(resolved.Count == 2 && resolved[0].Live.TargetId == 10 && resolved[1].Live.TargetId == 11, "exclusive matching prevents duplicate model collision");
+
+        // 2. Active target mode reuse check when refresh rate / scaling changes (P0 2.1)
+        var activeTarget = new DisplayEngine.LiveTarget
+        {
+            AdapterId = luid,
+            TargetId = 10,
+            IsActive = true,
+            ActiveTargetInfo = new DisplayEngine.DISPLAYCONFIG_PATH_TARGET_INFO
+            {
+                refreshRate = new DisplayEngine.DISPLAYCONFIG_RATIONAL { Numerator = 60000, Denominator = 1000 },
+                scaling = 1
+            },
+            ActiveTargetMode = new DisplayEngine.DISPLAYCONFIG_TARGET_MODE
+            {
+                targetVideoSignalInfo = new DisplayEngine.DISPLAYCONFIG_VIDEO_SIGNAL_INFO
+                {
+                    activeSize = new DisplayEngine.DISPLAYCONFIG_2DREGION { cx = 3840, cy = 2160 }
+                }
+            }
+        };
+        var samePath = new SavedPath { RefreshNum = 60000, RefreshDen = 1000, Scaling = 1, ActiveCx = 3840, ActiveCy = 2160 };
+        var higherHzPath = new SavedPath { RefreshNum = 144000, RefreshDen = 1000, Scaling = 1, ActiveCx = 3840, ActiveCy = 2160 };
+        var diffScalingPath = new SavedPath { RefreshNum = 60000, RefreshDen = 1000, Scaling = 2, ActiveCx = 3840, ActiveCy = 2160 };
+        Assert(DisplayEngine.ShouldReuseActiveTargetMode(samePath, activeTarget, luid, 10), "reuses active target mode when signal matches");
+        Assert(!DisplayEngine.ShouldReuseActiveTargetMode(higherHzPath, activeTarget, luid, 10), "applies saved target mode when refresh rate changes");
+        Assert(!DisplayEngine.ShouldReuseActiveTargetMode(diffScalingPath, activeTarget, luid, 10), "applies saved target mode when scaling changes");
+
+        // 3. ICC vcgt parsing & integer-overflow / malformed bounds protection (P0 2.4)
+        var overflowIcc = BuildIccWithVcgt(1, 0x7FFFFFF0u, 0x100u);
+        Assert(MonitorControlService.TryParseVcgtRamp(overflowIcc, out _, out _, out _) == MonitorControlService.VcgtParseStatus.Malformed, "vcgt rejects 32-bit offset+size overflow");
+
+        var hugeTagCountIcc = new byte[144];
+        hugeTagCountIcc[128] = 0xFF; hugeTagCountIcc[129] = 0xFF; hugeTagCountIcc[130] = 0xFF; hugeTagCountIcc[131] = 0xFF;
+        Assert(MonitorControlService.TryParseVcgtRamp(hugeTagCountIcc, out _, out _, out _) == MonitorControlService.VcgtParseStatus.NoTag, "vcgt clamps huge tagCount safely");
+
+        // Valid 8-bit table (3 channels, 2 entries, entrySize=1)
+        var tablePayload = new byte[18 + 6];
+        tablePayload[13] = 3; // channels=3
+        tablePayload[15] = 2; // entryCount=2
+        tablePayload[17] = 1; // entrySize=1
+        tablePayload[18] = 0; tablePayload[19] = 255; // R: 0..255
+        tablePayload[20] = 0; tablePayload[21] = 128; // G: 0..128
+        tablePayload[22] = 0; tablePayload[23] = 64;  // B: 0..64
+        var validTableIcc = BuildIccWithVcgt(1, 144, (uint)tablePayload.Length, tablePayload);
+        Assert(MonitorControlService.TryParseVcgtRamp(validTableIcc, out var r8, out var g8, out var b8) == MonitorControlService.VcgtParseStatus.Parsed
+            && r8[255] == 65535 && g8[255] == 128 * 257 && b8[255] == 64 * 257, "vcgt parses valid 8-bit table");
+
+        // Invalid entrySize=3
+        var badEntrySize = (byte[])tablePayload.Clone();
+        badEntrySize[17] = 3;
+        Assert(MonitorControlService.TryParseVcgtRamp(BuildIccWithVcgt(1, 144, (uint)badEntrySize.Length, badEntrySize), out _, out _, out _) == MonitorControlService.VcgtParseStatus.Malformed, "vcgt rejects invalid entrySize");
+
+        // Valid formula VCGT (gamma=1.0, min=0.0, max=1.0 -> 0x00010000)
+        var formulaPayload = new byte[48];
+        formulaPayload[11] = 1; // gammaType=1
+        for (int ch = 0; ch < 3; ch++)
+        {
+            int b = 12 + ch * 12;
+            formulaPayload[b + 1] = 1; // gamma = 1.0
+            formulaPayload[b + 9] = 1; // max = 1.0
+        }
+        Assert(MonitorControlService.TryParseVcgtRamp(BuildIccWithVcgt(1, 144, 48, formulaPayload), out var rf, out _, out _) == MonitorControlService.VcgtParseStatus.Parsed
+            && rf[0] == 0 && rf[255] == 65535, "vcgt parses valid formula ramp");
+
+        // Invalid formula with gamma=0
+        var zeroGammaPayload = (byte[])formulaPayload.Clone();
+        zeroGammaPayload[13] = 0;
+        Assert(MonitorControlService.TryParseVcgtRamp(BuildIccWithVcgt(1, 144, 48, zeroGammaPayload), out _, out _, out _) == MonitorControlService.VcgtParseStatus.Malformed, "vcgt rejects non-positive formula gamma");
+
+        // 4. DDC/CI brightness range mapping (P1 3.4)
+        Assert(MonitorControlService.MapBrightnessPercentToHardware(50, 0, 100) == 50, "brightness 0..100 identity");
+        Assert(MonitorControlService.MapBrightnessPercentToHardware(100, 0, 255) == 255, "brightness 0..255 max mapping");
+        Assert(MonitorControlService.MapHardwareToBrightnessPercent(128, 0, 255) == 50, "brightness 0..255 reverse percent");
+
+        // 5. Global hotkey modifier validation (P1 3.5)
+        Assert(!WindowPlacementService.IsValidGlobalHotkey(0, Key.A), "hotkey rejects bare letter");
+        Assert(!WindowPlacementService.IsValidGlobalHotkey(0, Key.D1), "hotkey rejects bare digit");
+        Assert(WindowPlacementService.IsValidGlobalHotkey(0, Key.F9), "hotkey allows function key");
+        Assert(WindowPlacementService.IsValidGlobalHotkey(0x0003, Key.Right), "hotkey allows Ctrl+Alt+Right");
+    }
+
     [STAThread]
     static void Main()
     {
+        RunCoreLogicChecks();
+
         var dir = Path.Combine(AppContext.BaseDirectory,"test-"+Guid.NewGuid().ToString("N"));
         var marker = Path.Combine(AppContext.BaseDirectory,"DisplayDeck.data-path");
         using (var writer = new StreamWriter(new FileStream(marker,FileMode.CreateNew))) writer.Write(dir);
@@ -37,7 +164,7 @@ internal static class Checks
             Assert(saved.Length==8192 && saved.Distinct().Count()==1 && !Directory.EnumerateFiles(dir,"*.tmp").Any(),"concurrent atomic writes");
             File.WriteAllText(Path.Combine(dir,"settings.json"),"{\"Language\":null,\"Theme\":null}");
             L10n.Load();
-            Assert(L10n.CurrentLang=="zh" && L10n.Settings.Theme=="system","settings defaults");
+            Assert(L10n.CurrentLang==L10n.DefaultLanguage && L10n.Settings.Theme=="system","settings defaults");
             Assert(!L10n.Settings.LaunchAtStartup, "startup disabled by default");
             var matches = typeof(StartupService).GetMethod("IsCurrentApp", BindingFlags.Static|BindingFlags.NonPublic)!;
             Assert(!(bool)matches.Invoke(null, ["\"C:\\old\\DisplayDeck.exe\" --minimized"])! &&

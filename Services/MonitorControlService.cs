@@ -452,9 +452,27 @@ public static class MonitorControlService
         return result;
     }
 
-    public static bool SetBrightness(string gdiName, int physicalIndex, int value)
+    internal static int MapBrightnessPercentToHardware(int percent, int hwMin, int hwMax)
+    {
+        int clampedPct = Math.Clamp(percent, 0, 100);
+        if (hwMax <= hwMin) return Math.Max(0, hwMin);
+        if (hwMin == 0 && hwMax == 100) return clampedPct;
+        return Math.Clamp((int)Math.Round(hwMin + (hwMax - hwMin) * (clampedPct / 100.0)), hwMin, hwMax);
+    }
+
+    internal static int MapHardwareToBrightnessPercent(int hwVal, int hwMin, int hwMax)
+    {
+        if (hwMax <= hwMin) return Math.Clamp(hwVal, 0, 100);
+        if (hwMin == 0 && hwMax == 100) return Math.Clamp(hwVal, 0, 100);
+        return Math.Clamp((int)Math.Round((hwVal - hwMin) * 100.0 / (hwMax - hwMin)), 0, 100);
+    }
+
+    public static bool SetBrightness(string gdiName, int physicalIndex, int value, int hwMin = 0, int hwMax = 100)
     {
         bool success = false;
+        int minBound = Math.Max(0, hwMin);
+        int maxBound = Math.Max(minBound, hwMax);
+        uint clamped = (uint)Math.Clamp(value, minBound, maxBound);
         EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hMon, IntPtr hdc, ref RECT r, IntPtr data) =>
         {
             var mi = new MONITORINFOEX { cbSize = Marshal.SizeOf<MONITORINFOEX>() };
@@ -469,7 +487,7 @@ public static class MonitorControlService
                     try
                     {
                         if (physicalIndex >= 0 && physicalIndex < arr.Length)
-                            success = SetMonitorBrightnessWithRetry(arr[physicalIndex].hPhysicalMonitor, (uint)Math.Clamp(value, 0, 100));
+                            success = SetMonitorBrightnessWithRetry(arr[physicalIndex].hPhysicalMonitor, clamped);
                     }
                     finally
                     {
@@ -483,7 +501,7 @@ public static class MonitorControlService
     }
 
     /// <summary>
-    /// Populates SavedBrightness and SavedColorProfile on each path from live hardware controls.
+    /// Populates SavedBrightness (normalized 0..100%) and SavedColorProfile on each path from live hardware controls.
     /// </summary>
     public static void CaptureBrightnessAndColorIntoPaths(List<SavedPath> paths)
     {
@@ -499,13 +517,15 @@ public static class MonitorControlService
         {
             string u = DisplayEngine.ExtractUidToken(p.MonitorDevicePath);
             if (string.IsNullOrEmpty(u) || !controls.TryGetValue(u, out var ctrl)) continue;
-            p.SavedBrightness = ctrl.BrightnessSupported ? ctrl.BrightnessCurrent : null;
+            p.SavedBrightness = ctrl.BrightnessSupported
+                ? MapHardwareToBrightnessPercent(ctrl.BrightnessCurrent, ctrl.BrightnessMin, ctrl.BrightnessMax)
+                : null;
             p.SavedColorProfile = string.IsNullOrWhiteSpace(ctrl.CurrentColorProfile) ? "" : ctrl.CurrentColorProfile;
         }
     }
 
     /// <summary>
-    /// Restores saved brightness (WMI or DDC/CI with ambient-cap scaling awareness) and ICM/ICC color profiles for a profile's paths.
+    /// Restores saved brightness (WMI or DDC/CI with actual hardware range and ambient-cap scaling awareness) and ICM/ICC color profiles for a profile's paths.
     /// </summary>
     public static int ApplySavedBrightnessAndColor(List<SavedPath> paths)
     {
@@ -522,20 +542,21 @@ public static class MonitorControlService
 
             if (p.SavedBrightness.HasValue && ctrl.BrightnessSupported)
             {
-                int desired = Math.Clamp(p.SavedBrightness.Value, 0, 100);
+                int desiredPct = Math.Clamp(p.SavedBrightness.Value, 0, 100);
                 if (ctrl.IsWmiBrightness)
                 {
-                    if (TrySetWmiBrightness(desired)) appliedCount++;
+                    if (TrySetWmiBrightness(desiredPct)) appliedCount++;
                 }
                 else
                 {
-                    int ddcTarget = desired;
+                    int targetPct = desiredPct;
                     bool rawMode = L10n.Settings.BrightnessRawModeByUid.TryGetValue(uid, out bool rm) && rm;
                     if (!rawMode && L10n.Settings.PersistedBrightnessCaps.TryGetValue(uid, out int cap) && cap > 0 && cap < 100)
                     {
-                        ddcTarget = Math.Clamp((int)Math.Round(Math.Min(desired, cap) * 100.0 / cap), 0, 100);
+                        targetPct = Math.Clamp((int)Math.Round(Math.Min(desiredPct, cap) * 100.0 / cap), 0, 100);
                     }
-                    if (SetBrightness(ctrl.GdiName, ctrl.PhysicalIndex, ddcTarget)) appliedCount++;
+                    int ddcTarget = MapBrightnessPercentToHardware(targetPct, ctrl.BrightnessMin, ctrl.BrightnessMax);
+                    if (SetBrightness(ctrl.GdiName, ctrl.PhysicalIndex, ddcTarget, ctrl.BrightnessMin, ctrl.BrightnessMax)) appliedCount++;
                 }
             }
 
@@ -553,6 +574,35 @@ public static class MonitorControlService
             }
         }
         return appliedCount;
+    }
+
+    /// <summary>
+    /// Installs an external .icm/.icc color profile file into Windows\System32\spool\drivers\color.
+    /// Used directly by elevated `--install-icc` invocations without spawning PowerShell.
+    /// </summary>
+    internal static void InstallColorProfileFile(string sourcePath)
+    {
+        string fullSrc = Path.GetFullPath(sourcePath);
+        if (!File.Exists(fullSrc))
+            throw new FileNotFoundException("Color profile file not found.", fullSrc);
+
+        string ext = Path.GetExtension(fullSrc);
+        if (!ext.Equals(".icm", StringComparison.OrdinalIgnoreCase) && !ext.Equals(".icc", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Only .icm and .icc color profiles can be installed.");
+
+        string fileName = Path.GetFileName(fullSrc);
+        if (string.IsNullOrWhiteSpace(fileName))
+            throw new InvalidOperationException("Invalid color profile filename.");
+
+        string systemDest = Path.Combine(WindowsColorFolder, fileName);
+        if (string.Equals(fullSrc, Path.GetFullPath(systemDest), StringComparison.OrdinalIgnoreCase))
+            return;
+
+        if (!InstallColorProfileW(null, fullSrc) && !File.Exists(systemDest))
+        {
+            Directory.CreateDirectory(WindowsColorFolder);
+            File.Copy(fullSrc, systemDest, overwrite: true);
+        }
     }
 
     /// <summary>
@@ -576,16 +626,24 @@ public static class MonitorControlService
                 bool installed = InstallColorProfileW(null, profilePathOrName);
                 if (!installed && !File.Exists(systemDest))
                 {
-                    // Copying into System32\spool\drivers\color requires UAC elevation if running non-elevated
+                    // Copying into System32\spool\drivers\color requires UAC elevation if running non-elevated.
+                    // Elevate DisplayDeck itself with a dedicated --install-icc verb (zero PowerShell / shell quoting risk).
+                    string fullSrc = Path.GetFullPath(profilePathOrName);
+                    string selfExe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "DisplayDeck.exe");
+                    if (fullSrc.Contains('"') || !File.Exists(selfExe))
+                        throw new InvalidOperationException(L10n.IsEnglish
+                            ? "Could not install profile into Windows Color folder (invalid path or executable missing)."
+                            : "未能将颜色配置文件安装到 Windows 颜色目录（路径无效或主程序缺失）。");
+
                     var psi = new ProcessStartInfo
                     {
-                        FileName = "powershell.exe",
-                        Arguments = $"-NoProfile -WindowStyle Hidden -Command \"Copy-Item -LiteralPath '{profilePathOrName.Replace("'", "''")}' -Destination '{systemDest.Replace("'", "''")}' -Force\"",
+                        FileName = selfExe,
+                        Arguments = $"--install-icc \"{fullSrc}\"",
                         UseShellExecute = true,
                         Verb = "runas",
                         WindowStyle = ProcessWindowStyle.Hidden
                     };
-                    var proc = Process.Start(psi);
+                    using var proc = Process.Start(psi);
                     proc?.WaitForExit(15000);
                     if (!File.Exists(systemDest))
                         throw new InvalidOperationException(L10n.IsEnglish
@@ -643,6 +701,141 @@ public static class MonitorControlService
         }
     }
 
+    internal enum VcgtParseStatus
+    {
+        Parsed,
+        NoTag,
+        Malformed
+    }
+
+    /// <summary>
+    /// Parses the standard ICC 'vcgt' tag (table or formula) with overflow-safe 64-bit bounds checks.
+    /// </summary>
+    internal static VcgtParseStatus TryParseVcgtRamp(byte[] data, out ushort[] red, out ushort[] green, out ushort[] blue)
+    {
+        red = new ushort[256];
+        green = new ushort[256];
+        blue = new ushort[256];
+
+        if (data == null || data.Length < 132)
+            return VcgtParseStatus.Malformed;
+
+        uint ReadU32(long off)
+        {
+            int o = (int)off;
+            return (uint)((data[o] << 24) | (data[o + 1] << 16) | (data[o + 2] << 8) | data[o + 3]);
+        }
+        ushort ReadU16(long off)
+        {
+            int o = (int)off;
+            return (ushort)((data[o] << 8) | data[o + 1]);
+        }
+
+        uint tagCount = ReadU32(128);
+        long maxTags = (data.Length - 132L) / 12L;
+        long tagLimit = Math.Min((long)tagCount, maxTags);
+
+        long vcgtOff = -1;
+        long vcgtSize = 0;
+        for (long i = 0; i < tagLimit; i++)
+        {
+            long entry = 132L + i * 12L;
+            if (data[entry] == 'v' && data[entry + 1] == 'c' && data[entry + 2] == 'g' && data[entry + 3] == 't')
+            {
+                vcgtOff = ReadU32(entry + 4);
+                vcgtSize = ReadU32(entry + 8);
+                break;
+            }
+        }
+
+        if (vcgtOff < 0)
+            return VcgtParseStatus.NoTag;
+
+        if (vcgtSize < 12 || vcgtOff + 12L > data.Length || vcgtOff + vcgtSize > data.Length)
+            return VcgtParseStatus.Malformed;
+
+        uint gammaType = ReadU32(vcgtOff + 8);
+
+        if (gammaType == 0)
+        {
+            // Table-based VCGT
+            if (vcgtSize < 18 || vcgtOff + 18L > data.Length)
+                return VcgtParseStatus.Malformed;
+
+            ushort channels = ReadU16(vcgtOff + 12);
+            ushort entryCount = ReadU16(vcgtOff + 14);
+            ushort entrySize = ReadU16(vcgtOff + 16);
+            if (channels < 3 || entryCount < 2 || (entrySize != 1 && entrySize != 2))
+                return VcgtParseStatus.Malformed;
+
+            long requiredBytes = 18L + (long)channels * entryCount * entrySize;
+            if (requiredBytes > vcgtSize || vcgtOff + requiredBytes > data.Length)
+                return VcgtParseStatus.Malformed;
+
+            long tableBase = vcgtOff + 18L;
+            ushort SampleChannel(int ch, int idx256)
+            {
+                double pos = idx256 * (entryCount - 1) / 255.0;
+                int lo = (int)Math.Floor(pos);
+                int hi = Math.Min(entryCount - 1, lo + 1);
+                double frac = pos - lo;
+
+                long chOff = tableBase + (long)ch * entryCount * entrySize;
+                double ReadVal(int eIdx)
+                {
+                    long p = chOff + (long)eIdx * entrySize;
+                    return entrySize == 2 ? ReadU16(p) : data[p] * 257.0;
+                }
+                return (ushort)Math.Clamp(Math.Round(ReadVal(lo) * (1 - frac) + ReadVal(hi) * frac), 0, 65535);
+            }
+
+            for (int i = 0; i < 256; i++)
+            {
+                red[i] = SampleChannel(0, i);
+                green[i] = SampleChannel(1, i);
+                blue[i] = SampleChannel(2, i);
+            }
+            return VcgtParseStatus.Parsed;
+        }
+
+        if (gammaType == 1)
+        {
+            // Formula-based VCGT (s15Fixed16Number: gamma, min, max for R, G, B)
+            if (vcgtSize < 48 || vcgtOff + 48L > data.Length)
+                return VcgtParseStatus.Malformed;
+
+            double ReadFixed(long off) => unchecked((int)ReadU32(off)) / 65536.0;
+            double rG = ReadFixed(vcgtOff + 12), rMin = ReadFixed(vcgtOff + 16), rMax = ReadFixed(vcgtOff + 20);
+            double gG = ReadFixed(vcgtOff + 24), gMin = ReadFixed(vcgtOff + 28), gMax = ReadFixed(vcgtOff + 32);
+            double bG = ReadFixed(vcgtOff + 36), bMin = ReadFixed(vcgtOff + 40), bMax = ReadFixed(vcgtOff + 44);
+
+            if (rG <= 0 || gG <= 0 || bG <= 0 ||
+                !double.IsFinite(rG) || !double.IsFinite(gG) || !double.IsFinite(bG) ||
+                !double.IsFinite(rMin) || !double.IsFinite(rMax) ||
+                !double.IsFinite(gMin) || !double.IsFinite(gMax) ||
+                !double.IsFinite(bMin) || !double.IsFinite(bMax))
+                return VcgtParseStatus.Malformed;
+
+            static ushort Eval(double x, double g, double mn, double mx)
+            {
+                double y = mn + (mx - mn) * Math.Pow(x, g);
+                if (!double.IsFinite(y)) y = x;
+                return (ushort)Math.Clamp(Math.Round(y * 65535.0), 0, 65535);
+            }
+
+            for (int i = 0; i < 256; i++)
+            {
+                double x = i / 255.0;
+                red[i] = Eval(x, rG, rMin, rMax);
+                green[i] = Eval(x, gG, gMin, gMax);
+                blue[i] = Eval(x, bG, bMin, bMax);
+            }
+            return VcgtParseStatus.Parsed;
+        }
+
+        return VcgtParseStatus.Malformed;
+    }
+
     /// <summary>
     /// Parses the standard ICC 'vcgt' tag (table or formula) and applies it immediately via SetDeviceGammaRamp.
     /// If the profile does not contain a 'vcgt' tag, resets to a clean linear ramp.
@@ -653,92 +846,16 @@ public static class MonitorControlService
         try
         {
             byte[] data = File.ReadAllBytes(iccPath);
-            if (data.Length < 132) return;
-
-            uint ReadU32(int off) => (uint)((data[off] << 24) | (data[off + 1] << 16) | (data[off + 2] << 8) | data[off + 3]);
-            ushort ReadU16(int off) => (ushort)((data[off] << 8) | data[off + 1]);
-
-            uint tagCount = ReadU32(128);
-            int vcgtOff = -1, vcgtSize = 0;
-            for (int i = 0; i < tagCount && 132 + i * 12 + 12 <= data.Length; i++)
-            {
-                int entry = 132 + i * 12;
-                if (data[entry] == 'v' && data[entry + 1] == 'c' && data[entry + 2] == 'g' && data[entry + 3] == 't')
-                {
-                    vcgtOff = (int)ReadU32(entry + 4);
-                    vcgtSize = (int)ReadU32(entry + 8);
-                    break;
-                }
-            }
-
-            if (vcgtOff < 0 || vcgtOff + 12 > data.Length || vcgtOff + vcgtSize > data.Length)
+            var status = TryParseVcgtRamp(data, out var red, out var green, out var blue);
+            if (status == VcgtParseStatus.NoTag)
             {
                 ApplyLinearGammaRamp(gdiName);
                 return;
             }
-
-            uint gammaType = ReadU32(vcgtOff + 8);
-            var ramp = new RAMP { Red = new ushort[256], Green = new ushort[256], Blue = new ushort[256] };
-
-            if (gammaType == 0 && vcgtOff + 18 <= data.Length)
-            {
-                // Table-based VCGT
-                ushort channels = ReadU16(vcgtOff + 12);
-                ushort entryCount = ReadU16(vcgtOff + 14);
-                ushort entrySize = ReadU16(vcgtOff + 16);
-                if (channels < 3 || entryCount < 2) return;
-
-                int tableBase = vcgtOff + 18;
-                ushort SampleChannel(int ch, int idx256)
-                {
-                    double pos = idx256 * (entryCount - 1) / 255.0;
-                    int lo = (int)Math.Floor(pos);
-                    int hi = Math.Min(entryCount - 1, lo + 1);
-                    double frac = pos - lo;
-
-                    int chOff = tableBase + ch * entryCount * entrySize;
-                    double ReadVal(int eIdx)
-                    {
-                        int p = chOff + eIdx * entrySize;
-                        if (p + entrySize > data.Length) return eIdx * 257.0;
-                        return entrySize == 2 ? ReadU16(p) : data[p] * 257.0;
-                    }
-                    return (ushort)Math.Clamp(Math.Round(ReadVal(lo) * (1 - frac) + ReadVal(hi) * frac), 0, 65535);
-                }
-
-                for (int i = 0; i < 256; i++)
-                {
-                    ramp.Red[i] = SampleChannel(0, i);
-                    ramp.Green[i] = SampleChannel(1, i);
-                    ramp.Blue[i] = SampleChannel(2, i);
-                }
-            }
-            else if (gammaType == 1 && vcgtOff + 48 <= data.Length)
-            {
-                // Formula-based VCGT (s15Fixed16Number: gamma, min, max for R, G, B)
-                double ReadFixed(int off) => (int)ReadU32(off) / 65536.0;
-                double rG = ReadFixed(vcgtOff + 12), rMin = ReadFixed(vcgtOff + 16), rMax = ReadFixed(vcgtOff + 20);
-                double gG = ReadFixed(vcgtOff + 24), gMin = ReadFixed(vcgtOff + 28), gMax = ReadFixed(vcgtOff + 32);
-                double bG = ReadFixed(vcgtOff + 36), bMin = ReadFixed(vcgtOff + 40), bMax = ReadFixed(vcgtOff + 44);
-
-                ushort Eval(double x, double g, double mn, double mx)
-                {
-                    double y = mn + (mx - mn) * Math.Pow(x, g);
-                    return (ushort)Math.Clamp(Math.Round(y * 65535.0), 0, 65535);
-                }
-                for (int i = 0; i < 256; i++)
-                {
-                    double x = i / 255.0;
-                    ramp.Red[i] = Eval(x, rG, rMin, rMax);
-                    ramp.Green[i] = Eval(x, gG, gMin, gMax);
-                    ramp.Blue[i] = Eval(x, bG, bMin, bMax);
-                }
-            }
-            else
-            {
+            if (status != VcgtParseStatus.Parsed)
                 return;
-            }
 
+            var ramp = new RAMP { Red = red, Green = green, Blue = blue };
             IntPtr hdc = CreateDC("DISPLAY", gdiName, null, IntPtr.Zero);
             if (hdc != IntPtr.Zero)
             {

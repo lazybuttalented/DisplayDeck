@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -181,7 +182,9 @@ public partial class MainWindow
         var rootStack = new StackPanel();
         rootStack.SizeChanged += (_, ev) =>
         {
-            rootStack.Clip = new RectangleGeometry(new Rect(0, 0, ev.NewSize.Width, ev.NewSize.Height), innerRadius, innerRadius);
+            var clip = new RectangleGeometry(new Rect(0, 0, ev.NewSize.Width, ev.NewSize.Height), innerRadius, innerRadius);
+            clip.Freeze();
+            rootStack.Clip = clip;
         };
 
         var previewGrid = new Grid { Height = previewH, ClipToBounds = true };
@@ -826,7 +829,8 @@ public partial class MainWindow
                 "indigo",
                 initialPinned: canPinByDefault,
                 isRenameMode: false,
-                initialIncludeBrightColor: false)
+                initialIncludeBrightColor: false,
+                hotkeyConflictChecker: (m, vk) => FindInternalHotkeyConflict(m, vk))
             { Owner = this };
 
             if (dlg.ShowDialog() == true)
@@ -903,7 +907,8 @@ public partial class MainWindow
             isRenameMode: true,
             initialIncludeBrightColor: prof.IncludeBrightnessAndColor,
             initialHotkeyMods: prof.HotkeyMods,
-            initialHotkeyVk: prof.HotkeyVk)
+            initialHotkeyVk: prof.HotkeyVk,
+            hotkeyConflictChecker: (m, vk) => FindInternalHotkeyConflict(m, vk, excludeProfileId: prof.Id))
         { Owner = this };
 
         if (dlg.ShowDialog() == true)
@@ -1009,21 +1014,39 @@ public partial class MainWindow
 
     private void CreateShortcut_Click(object sender, RoutedEventArgs e)
     {
+        object? shell = null;
+        object? shortcut = null;
         try
         {
-            string exePath = Process.GetCurrentProcess().MainModule?.FileName ?? System.IO.Path.Combine(AppContext.BaseDirectory, "DisplayDeck.exe");
+            string exePath = Environment.ProcessPath ?? System.IO.Path.Combine(AppContext.BaseDirectory, "DisplayDeck.exe");
             string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
             string lnkPath = System.IO.Path.Combine(desktop, "DisplayDeck.lnk");
-            string ps = $"$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{lnkPath.Replace("'", "''")}');" +
-                        $"$s.TargetPath='{exePath.Replace("'", "''")}';" +
-                        $"$s.WorkingDirectory='{System.IO.Path.GetDirectoryName(exePath)!.Replace("'", "''")}';" +
-                        $"$s.Save()";
-            Process.Start(new ProcessStartInfo("powershell.exe", $"-NoProfile -WindowStyle Hidden -Command \"{ps}\"") { CreateNoWindow = true, UseShellExecute = false })?.WaitForExit(3000);
+
+            var shellType = Type.GetTypeFromProgID("WScript.Shell")
+                ?? throw new InvalidOperationException("WScript.Shell COM class is unavailable.");
+            shell = Activator.CreateInstance(shellType)
+                ?? throw new InvalidOperationException("Failed to create WScript.Shell instance.");
+            shortcut = shellType.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, shell, [lnkPath])
+                ?? throw new InvalidOperationException("Failed to create shortcut object.");
+
+            var scType = shortcut.GetType();
+            scType.InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, shortcut, [exePath]);
+            scType.InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.SetProperty, null, shortcut, [System.IO.Path.GetDirectoryName(exePath) ?? AppContext.BaseDirectory]);
+            scType.InvokeMember("IconLocation", System.Reflection.BindingFlags.SetProperty, null, shortcut, [$"{exePath},0"]);
+            scType.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, shortcut, null);
+
             ShowToast(L10n.T("toast.shortcutOk"));
         }
         catch (Exception ex)
         {
             AppDialog.Alert(this, L10n.T("dlg.errorTitle"), ex.Message, AppDialogKind.Error);
+        }
+        finally
+        {
+            if (shortcut != null && Marshal.IsComObject(shortcut))
+                try { Marshal.FinalReleaseComObject(shortcut); } catch { }
+            if (shell != null && Marshal.IsComObject(shell))
+                try { Marshal.FinalReleaseComObject(shell); } catch { }
         }
     }
 

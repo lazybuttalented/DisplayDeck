@@ -27,7 +27,7 @@ body:
       label: Package / 发布包
       options:
         - Portable single-file (self-contained) / 便携单文件版
-        - Framework-dependent (.NET 9) / 框架依赖版
+        - Framework-dependent (.NET 10) / 框架依赖版
         - Built from source / 源码编译
     validations:
       required: true

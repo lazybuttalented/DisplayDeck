@@ -76,7 +76,7 @@ public partial class MainWindow
         uint nextMods = L10n.Settings.NextMonitorHotkeyMods;
         if (nextVk != 0)
         {
-            bool ok = WindowPlacementService.RegisterHotKey(hwnd, WindowPlacementService.HOTKEY_ID_NEXT_MONITOR, nextMods, nextVk);
+            bool ok = WindowPlacementService.RegisterHotKey(hwnd, WindowPlacementService.HOTKEY_ID_NEXT_MONITOR, nextMods | WindowPlacementService.MOD_NOREPEAT, nextVk);
             if (!ok && showConflictToast)
                 ShowToast(L10n.F("toast.hotkeyConflict", WindowPlacementService.FormatHotkey(nextMods, nextVk)));
         }
@@ -87,7 +87,7 @@ public partial class MainWindow
         {
             if (prof.HotkeyVk == 0) continue;
             int hkId = nextId++;
-            bool ok = WindowPlacementService.RegisterHotKey(hwnd, hkId, prof.HotkeyMods, prof.HotkeyVk);
+            bool ok = WindowPlacementService.RegisterHotKey(hwnd, hkId, prof.HotkeyMods | WindowPlacementService.MOD_NOREPEAT, prof.HotkeyVk);
             if (ok)
             {
                 _hotkeyIdToProfileId[hkId] = prof.Id;
@@ -97,6 +97,22 @@ public partial class MainWindow
                 ShowToast(L10n.F("toast.profileHotkeyConflict", prof.Name, WindowPlacementService.FormatHotkey(prof.HotkeyMods, prof.HotkeyVk)));
             }
         }
+    }
+
+    /// <summary>
+    /// Returns the conflicting feature/profile display name if (mods, vk) is already bound inside DisplayDeck, otherwise null.
+    /// </summary>
+    private string? FindInternalHotkeyConflict(uint mods, uint vk, string? excludeProfileId = null, bool includeNextMonitor = true)
+    {
+        if (vk == 0) return null;
+        if (includeNextMonitor && L10n.Settings.NextMonitorHotkeyVk == vk && L10n.Settings.NextMonitorHotkeyMods == mods)
+            return L10n.T("set.hk.nextLabel");
+
+        var dup = _customProfiles.FirstOrDefault(p =>
+            p.HotkeyVk == vk &&
+            p.HotkeyMods == mods &&
+            !string.Equals(p.Id, excludeProfileId, StringComparison.OrdinalIgnoreCase));
+        return dup?.Name;
     }
 
     private bool HandleWmHotkey(int id)

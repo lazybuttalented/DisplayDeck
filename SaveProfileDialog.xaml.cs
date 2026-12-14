@@ -24,6 +24,7 @@ public partial class SaveProfileDialog : Window
         TagEmerald.IsChecked == true ? "emerald" : "indigo";
 
     private readonly List<SavedPath>? _previewPaths;
+    private readonly Func<uint, uint, string?>? _hotkeyConflictChecker;
     private bool _recordingHotkey;
     private bool _isClosing;
 
@@ -36,10 +37,12 @@ public partial class SaveProfileDialog : Window
         bool isRenameMode = false,
         bool initialIncludeBrightColor = false,
         uint initialHotkeyMods = 0,
-        uint initialHotkeyVk = 0)
+        uint initialHotkeyVk = 0,
+        Func<uint, uint, string?>? hotkeyConflictChecker = null)
     {
         InitializeComponent();
         _previewPaths = previewPaths;
+        _hotkeyConflictChecker = hotkeyConflictChecker;
         HotkeyMods = initialHotkeyMods;
         HotkeyVk = initialHotkeyVk;
 
@@ -163,6 +166,14 @@ public partial class SaveProfileDialog : Window
         if ((Keyboard.Modifiers & ModifierKeys.Control) != 0) mods |= 0x0002;
         if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0) mods |= 0x0004;
         if ((Keyboard.Modifiers & ModifierKeys.Windows) != 0) mods |= 0x0008;
+
+        if (!WindowPlacementService.IsValidGlobalHotkey(mods, key))
+        {
+            _recordingHotkey = false;
+            RefreshHotkeyBoxText();
+            AppDialog.Alert(this, L10n.T("dlg.infoTitle"), L10n.T("toast.hotkeyNeedModifier"), AppDialogKind.Info);
+            return;
+        }
 
         uint vk = (uint)KeyInterop.VirtualKeyFromKey(key);
         if (vk == 0) return;
@@ -418,6 +429,17 @@ public partial class SaveProfileDialog : Window
             AppDialog.Alert(this, L10n.T("dlg.infoTitle"), L10n.T("dlg.nameRequired"), AppDialogKind.Info);
             NameBox.Focus();
             return;
+        }
+        if (HotkeyVk != 0 && _hotkeyConflictChecker != null)
+        {
+            string? conflict = _hotkeyConflictChecker(HotkeyMods, HotkeyVk);
+            if (conflict != null)
+            {
+                AppDialog.Alert(this, L10n.T("dlg.infoTitle"),
+                    L10n.F("toast.hotkeyDup", WindowPlacementService.FormatHotkey(HotkeyMods, HotkeyVk), conflict),
+                    AppDialogKind.Info);
+                return;
+            }
         }
         CloseWithAnimation(true);
     }

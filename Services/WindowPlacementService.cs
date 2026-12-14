@@ -35,6 +35,7 @@ public static class WindowPlacementService
     public const int WM_DISPLAYCHANGE = 0x007E;
     public const int HOTKEY_ID_NEXT_MONITOR = 9101;
     public const int HOTKEY_ID_PROFILE_BASE = 9200;
+    public const uint MOD_NOREPEAT = 0x4000;
     private const uint MONITOR_DEFAULTTONEAREST = 2;
     private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
@@ -430,6 +431,22 @@ public static class WindowPlacementService
             win.WindowState = WindowState.Maximized;
         }
         return mons[nextIdx].Index;
+    }
+
+    /// <summary>
+    /// Rejects bare single character/navigation keys without modifier keys so global hotkeys cannot hijack normal typing.
+    /// Function keys F1–F24 are exempt.
+    /// </summary>
+    internal static bool IsValidGlobalHotkey(uint mods, Key key)
+    {
+        if (key is Key.None or Key.Escape or Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
+            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin)
+            return false;
+
+        if ((mods & 0x000F) != 0)
+            return true;
+
+        return key >= Key.F1 && key <= Key.F24;
     }
 
     public static string FormatHotkey(uint mods, uint vk)

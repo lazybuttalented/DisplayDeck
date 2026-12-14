@@ -25,6 +25,7 @@ public static class DisplayEngine
     public const uint SDC_SAVE_TO_DATABASE = 0x00000200;
     public const uint SDC_ALLOW_CHANGES = 0x00000400;
     public const uint SDC_ALLOW_PATH_ORDER_CHANGES = 0x00001000;
+    private const int ERROR_INSUFFICIENT_BUFFER = 122;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct LUID
@@ -242,14 +243,23 @@ public static class DisplayEngine
 
     private static void Query(uint flags, out DISPLAYCONFIG_PATH_INFO[] paths, out DISPLAYCONFIG_MODE_INFO[] modes)
     {
-        int err = GetDisplayConfigBufferSizes(flags, out uint pc, out uint mc);
-        if (err != 0) throw new InvalidOperationException($"GetDisplayConfigBufferSizes failed ({err})");
-        paths = new DISPLAYCONFIG_PATH_INFO[pc];
-        modes = new DISPLAYCONFIG_MODE_INFO[mc];
-        err = QueryDisplayConfig(flags, ref pc, paths, ref mc, modes, IntPtr.Zero);
-        if (err != 0) throw new InvalidOperationException($"QueryDisplayConfig failed ({err})");
-        Array.Resize(ref paths, (int)pc);
-        Array.Resize(ref modes, (int)mc);
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            int err = GetDisplayConfigBufferSizes(flags, out uint pc, out uint mc);
+            if (err != 0) throw new InvalidOperationException($"GetDisplayConfigBufferSizes failed ({err})");
+            paths = new DISPLAYCONFIG_PATH_INFO[pc];
+            modes = new DISPLAYCONFIG_MODE_INFO[mc];
+            err = QueryDisplayConfig(flags, ref pc, paths, ref mc, modes, IntPtr.Zero);
+            if (err == 0)
+            {
+                Array.Resize(ref paths, (int)pc);
+                Array.Resize(ref modes, (int)mc);
+                return;
+            }
+            if (err != ERROR_INSUFFICIENT_BUFFER)
+                throw new InvalidOperationException($"QueryDisplayConfig failed ({err})");
+        }
+        throw new InvalidOperationException($"QueryDisplayConfig failed (ERROR_INSUFFICIENT_BUFFER ({ERROR_INSUFFICIENT_BUFFER}) after retries)");
     }
 
     public static string ExtractUidToken(string devPath)
@@ -479,7 +489,7 @@ public static class DisplayEngine
         return ApplyLayout(profile.Paths);
     }
 
-    private class LiveTarget
+    internal class LiveTarget
     {
         public LUID AdapterId;
         public string AdapterPath = "";
@@ -535,29 +545,88 @@ public static class DisplayEngine
         return list;
     }
 
-    private static LiveTarget? MatchLiveTarget(SavedPath sp, List<LiveTarget> live)
+    /// <summary>
+    /// Matches saved paths to live targets exclusively across 4 priority passes so duplicate monitor models
+    /// never collide onto the same physical (AdapterId, TargetId) target.
+    /// </summary>
+    internal static List<(SavedPath Sp, LiveTarget Live)> ResolveLiveTargets(List<SavedPath> savedPaths, List<LiveTarget> live)
     {
-        string savedUid = ExtractUidToken(sp.MonitorDevicePath);
-        string savedModel = ExtractModelToken(sp.MonitorDevicePath);
+        var matched = new LiveTarget?[savedPaths.Count];
+        var used = new bool[live.Count];
 
-        var m = live.FirstOrDefault(t => string.Equals(t.MonitorDevicePath, sp.MonitorDevicePath, StringComparison.OrdinalIgnoreCase));
-        if (m != null) return m;
-
-        if (!string.IsNullOrEmpty(savedUid))
+        void RunPass(Func<SavedPath, LiveTarget, bool> predicate)
         {
-            m = live.FirstOrDefault(t => string.Equals(ExtractUidToken(t.MonitorDevicePath), savedUid, StringComparison.OrdinalIgnoreCase));
-            if (m != null) return m;
+            for (int i = 0; i < savedPaths.Count; i++)
+            {
+                if (matched[i] != null) continue;
+                var sp = savedPaths[i];
+                for (int j = 0; j < live.Count; j++)
+                {
+                    if (used[j]) continue;
+                    if (predicate(sp, live[j]))
+                    {
+                        matched[i] = live[j];
+                        used[j] = true;
+                        break;
+                    }
+                }
+            }
         }
 
-        if (!string.IsNullOrEmpty(savedModel))
-        {
-            m = live.FirstOrDefault(t => string.Equals(ExtractModelToken(t.MonitorDevicePath), savedModel, StringComparison.OrdinalIgnoreCase));
-            if (m != null) return m;
-        }
+        // Pass 1: exact MonitorDevicePath
+        RunPass((sp, lt) =>
+            !string.IsNullOrEmpty(sp.MonitorDevicePath) &&
+            string.Equals(lt.MonitorDevicePath, sp.MonitorDevicePath, StringComparison.OrdinalIgnoreCase));
 
-        return live.FirstOrDefault(t =>
-            string.Equals(t.AdapterPath, sp.TargetAdapterPath, StringComparison.OrdinalIgnoreCase) &&
-            t.TargetId == sp.TargetId);
+        // Pass 2: exact EDID/PnP UID token
+        RunPass((sp, lt) =>
+        {
+            string savedUid = ExtractUidToken(sp.MonitorDevicePath);
+            return !string.IsNullOrEmpty(savedUid) &&
+                   string.Equals(ExtractUidToken(lt.MonitorDevicePath), savedUid, StringComparison.OrdinalIgnoreCase);
+        });
+
+        // Pass 3: monitor model token fallback (e.g. swapped cable port)
+        RunPass((sp, lt) =>
+        {
+            string savedModel = ExtractModelToken(sp.MonitorDevicePath);
+            return !string.IsNullOrEmpty(savedModel) &&
+                   string.Equals(ExtractModelToken(lt.MonitorDevicePath), savedModel, StringComparison.OrdinalIgnoreCase);
+        });
+
+        // Pass 4: adapter path + CCD target ID fallback
+        RunPass((sp, lt) =>
+            string.Equals(lt.AdapterPath, sp.TargetAdapterPath, StringComparison.OrdinalIgnoreCase) &&
+            lt.TargetId == sp.TargetId);
+
+        var resolved = new List<(SavedPath Sp, LiveTarget Live)>();
+        for (int i = 0; i < savedPaths.Count; i++)
+        {
+            if (matched[i] != null)
+                resolved.Add((savedPaths[i], matched[i]!));
+        }
+        return resolved;
+    }
+
+    internal static bool ShouldReuseActiveTargetMode(SavedPath sp, LiveTarget lt, LUID tgtAdp, uint tgtId)
+    {
+        if (!lt.IsActive || !lt.AdapterId.EqualsLuid(tgtAdp) || lt.TargetId != tgtId)
+            return false;
+
+        if (sp.RefreshNum > 0 && sp.RefreshDen > 0 &&
+            (lt.ActiveTargetInfo.refreshRate.Numerator != sp.RefreshNum ||
+             lt.ActiveTargetInfo.refreshRate.Denominator != sp.RefreshDen))
+            return false;
+
+        if (sp.Scaling != 0 && lt.ActiveTargetInfo.scaling != sp.Scaling)
+            return false;
+
+        if (sp.ActiveCx > 0 && sp.ActiveCy > 0 &&
+            (lt.ActiveTargetMode.targetVideoSignalInfo.activeSize.cx != sp.ActiveCx ||
+             lt.ActiveTargetMode.targetVideoSignalInfo.activeSize.cy != sp.ActiveCy))
+            return false;
+
+        return true;
     }
 
     public static string ApplyLayout(List<SavedPath> savedPaths, bool validateOnly = false)
@@ -573,12 +642,7 @@ public static class DisplayEngine
                 adapterMap[t.AdapterPath] = t.AdapterId;
         }
 
-        var resolved = new List<(SavedPath Sp, LiveTarget Live)>();
-        foreach (var sp in savedPaths)
-        {
-            var lt = MatchLiveTarget(sp, live);
-            if (lt != null) resolved.Add((sp, lt));
-        }
+        var resolved = ResolveLiveTargets(savedPaths, live);
 
         if (resolved.Count == 0)
             throw new InvalidOperationException(L10n.IsEnglish
@@ -710,7 +774,7 @@ public static class DisplayEngine
                     adapterId = tgtAdp
                 };
 
-                if (lt.IsActive && lt.AdapterId.EqualsLuid(tgtAdp) && lt.TargetId == tgtId)
+                if (ShouldReuseActiveTargetMode(sp, lt, tgtAdp, tgtId))
                 {
                     tm.targetMode = lt.ActiveTargetMode;
                     var ati = lt.ActiveTargetInfo;

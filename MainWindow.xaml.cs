@@ -262,12 +262,13 @@ public partial class MainWindow : Window
     {
         if (string.Equals(L10n.Settings.Theme, "system", StringComparison.OrdinalIgnoreCase))
         {
-            Dispatcher.Invoke(() =>
+            Dispatcher.BeginInvoke(new Action(() =>
             {
+                if (!IsLoaded) return;
                 bool nextDark = ThemeService.ResolveIsDark("system");
                 if (nextDark != ThemeService.IsDarkActive)
                     ApplyThemeWithCrossfade("system");
-            });
+            }));
         }
     }
 

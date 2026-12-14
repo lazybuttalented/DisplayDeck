@@ -237,6 +237,7 @@ public partial class MainWindow
             string uidKey = DisplayEngine.ExtractUidToken(m.MonitorDevicePath);
             if (string.IsNullOrEmpty(uidKey) || !controlHosts.TryGetValue(uidKey, out var host)) continue;
 
+            StopSubtreeAnimations(host);
             host.Children.Clear();
             probed.Controls.TryGetValue(uidKey, out var ctrl);
             tagBars.TryGetValue(uidKey, out var bar);
@@ -250,6 +251,22 @@ public partial class MainWindow
             var dur = TimeSpan.FromMilliseconds(160);
             host.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, dur) { EasingFunction = AnimationHelper.EaseOut });
             slide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(3, 0, dur) { EasingFunction = AnimationHelper.EaseOut });
+        }
+    }
+
+    private static void StopSubtreeAnimations(DependencyObject root)
+    {
+        if (root is UIElement ue)
+            ue.BeginAnimation(OpacityProperty, null);
+
+        if (root is Panel panel)
+        {
+            foreach (UIElement child in panel.Children)
+                StopSubtreeAnimations(child);
+        }
+        else if (root is Decorator dec && dec.Child != null)
+        {
+            StopSubtreeAnimations(dec.Child);
         }
     }
 
@@ -431,12 +448,16 @@ public partial class MainWindow
 
         if (ctrl != null && ctrl.BrightnessSupported)
         {
+            int hwMin = ctrl.BrightnessMin;
+            int hwMax = ctrl.BrightnessMax > ctrl.BrightnessMin ? ctrl.BrightnessMax : 100;
+            int initialPct = MonitorControlService.MapHardwareToBrightnessPercent(ctrl.BrightnessCurrent, hwMin, hwMax);
+
             var slider = new Slider
             {
                 Style = (Style)FindResource("ModernSlider"),
-                Minimum = ctrl.BrightnessMin,
-                Maximum = ctrl.BrightnessMax,
-                Value = ctrl.BrightnessCurrent,
+                Minimum = 0,
+                Maximum = 100,
+                Value = initialPct,
                 IsSnapToTickEnabled = true,
                 TickFrequency = 1,
                 Margin = new Thickness(4, 0, 12, 0)
@@ -444,7 +465,7 @@ public partial class MainWindow
 
             var pctText = new TextBlock
             {
-                Text = $"{ctrl.BrightnessCurrent}%",
+                Text = $"{initialPct}%",
                 FontSize = 12.5,
                 FontWeight = FontWeights.SemiBold,
                 HorizontalAlignment = HorizontalAlignment.Right,
@@ -460,14 +481,17 @@ public partial class MainWindow
             bool passiveAlsOn = ctrl.AutoBrightness == AutoBrightnessState.HardwareAlsOn;
             int? cappedMax = isWmi ? null : activeCapMax;
 
-            int ToHardwareValue(int sliderVal)
+            int ToHardwareValue(int sliderPct)
             {
-                if (!isWmi && !isRawMode && cappedMax.HasValue && cappedMax.Value > 0)
-                    return Math.Clamp((int)Math.Round(sliderVal * 100.0 / cappedMax.Value), 0, 100);
-                return Math.Clamp(sliderVal, ctrl.BrightnessMin, ctrl.BrightnessMax);
+                if (isWmi)
+                    return Math.Clamp(sliderPct, 0, 100);
+                int effectivePct = (!isRawMode && cappedMax.HasValue && cappedMax.Value > 0)
+                    ? Math.Clamp((int)Math.Round(sliderPct * 100.0 / cappedMax.Value), 0, 100)
+                    : Math.Clamp(sliderPct, 0, 100);
+                return MonitorControlService.MapBrightnessPercentToHardware(effectivePct, hwMin, hwMax);
             }
 
-            int desiredSliderVal = (!isRawMode && cappedMax.HasValue) ? Math.Min(ctrl.BrightnessCurrent, cappedMax.Value) : ctrl.BrightnessCurrent;
+            int desiredSliderVal = (!isRawMode && cappedMax.HasValue) ? Math.Min(initialPct, cappedMax.Value) : initialPct;
             int lastSentHw = ToHardwareValue(desiredSliderVal);
             bool isSending = false;
             bool suppressSlider = false;
@@ -504,9 +528,10 @@ public partial class MainWindow
             liveSliderUpdaters[uidCopy] = freshCtrl =>
             {
                 if (isSending || !freshCtrl.BrightnessSupported) return;
+                int freshPct = MonitorControlService.MapHardwareToBrightnessPercent(freshCtrl.BrightnessCurrent, freshCtrl.BrightnessMin, freshCtrl.BrightnessMax);
                 int uiVal = (!isRawMode && cappedMax.HasValue)
-                    ? Math.Min(freshCtrl.BrightnessCurrent, cappedMax.Value)
-                    : freshCtrl.BrightnessCurrent;
+                    ? Math.Min(freshPct, cappedMax.Value)
+                    : freshPct;
                 if (uiVal == desiredSliderVal) return;
                 suppressSlider = true;
                 slider.Value = uiVal;
@@ -529,7 +554,7 @@ public partial class MainWindow
                         lastSentHw = targetHw;
                         bool ok = await Task.Run(() => isWmi
                             ? MonitorControlService.TrySetWmiBrightness(targetHw)
-                            : MonitorControlService.SetBrightness(gdiCopy, physCopy, targetHw));
+                            : MonitorControlService.SetBrightness(gdiCopy, physCopy, targetHw, hwMin, hwMax));
                         if (!ok)
                         {
                             ShowToast(L10n.F("toast.brightnessFail", monNameCopy));
@@ -537,7 +562,7 @@ public partial class MainWindow
                         }
                         // Keep cache in sync immediately so switching tabs remembers exact value
                         if (_monitorHardwareCache != null && _monitorHardwareCache.Controls.TryGetValue(uidCopy, out var cachedInfo))
-                            cachedInfo.BrightnessCurrent = desiredSliderVal;
+                            cachedInfo.BrightnessCurrent = MonitorControlService.MapBrightnessPercentToHardware(desiredSliderVal, hwMin, hwMax);
 
                         if (ToHardwareValue(desiredSliderVal) != lastSentHw)
                             await Task.Delay(35);
@@ -546,6 +571,7 @@ public partial class MainWindow
                     if (isWmi || isRawMode || cappedMax.HasValue) return;
 
                     int settledDdc = lastSentHw;
+                    int settledPct = MonitorControlService.MapHardwareToBrightnessPercent(settledDdc, hwMin, hwMax);
                     int settledSlider = desiredSliderVal;
                     await Task.Delay(500);
                     if (desiredSliderVal != settledSlider) return;
@@ -553,9 +579,10 @@ public partial class MainWindow
                     int? actual = await Task.Run(() => MonitorControlService.ReadBrightness(gdiCopy, physCopy));
                     if (actual.HasValue && desiredSliderVal == settledSlider && gen == _monitorsRenderGeneration)
                     {
-                        if (settledDdc >= 20 && actual.Value <= settledDdc - 3 && actual.Value > 0)
+                        int actualPct = MonitorControlService.MapHardwareToBrightnessPercent(actual.Value, hwMin, hwMax);
+                        if (settledPct >= 20 && actualPct <= settledPct - 3 && actualPct > 0)
                         {
-                            int detectedCap = Math.Clamp((int)Math.Round(actual.Value * 100.0 / settledDdc), actual.Value, 99);
+                            int detectedCap = Math.Clamp((int)Math.Round(actualPct * 100.0 / settledPct), actualPct, 99);
                             cappedMax = detectedCap;
                             _autoBrightnessCache[uidCopy] = (AutoBrightnessState.BrightnessOverridden, cappedMax);
                             L10n.Settings.PersistedBrightnessCaps[uidCopy] = detectedCap;
@@ -563,13 +590,13 @@ public partial class MainWindow
 
                             UpdateAutoDimPills(AutoBrightnessState.BrightnessOverridden, cappedMax, UnlockCap, ToggleRawMode);
                             suppressSlider = true;
-                            int clampedUi = Math.Min(actual.Value, detectedCap);
+                            int clampedUi = Math.Min(actualPct, detectedCap);
                             slider.Value = clampedUi;
                             pctText.Text = $"{clampedUi}%";
                             desiredSliderVal = clampedUi;
                             lastSentHw = settledDdc;
                             if (_monitorHardwareCache != null && _monitorHardwareCache.Controls.TryGetValue(uidCopy, out var cachedInfo))
-                                cachedInfo.BrightnessCurrent = clampedUi;
+                                cachedInfo.BrightnessCurrent = MonitorControlService.MapBrightnessPercentToHardware(clampedUi, hwMin, hwMax);
                             suppressSlider = false;
                         }
                         else if (!passiveAlsOn)

@@ -257,42 +257,49 @@ public partial class MainWindow
 
     private async void SetDisplayMode(string mode)
     {
-        if (string.Equals(L10n.Settings.DisplayMode, mode, StringComparison.OrdinalIgnoreCase)) return;
-        L10n.Settings.DisplayMode = mode;
-        L10n.Save();
-
-        if (string.Equals(mode, "minimal", StringComparison.OrdinalIgnoreCase))
+        try
         {
-            RefreshSettingsUi();
-            var outDur = TimeSpan.FromMilliseconds(150);
-            SettingsView.BeginAnimation(OpacityProperty, new DoubleAnimation(1, 0, outDur) { EasingFunction = AnimationHelper.EaseInOut });
+            if (string.Equals(L10n.Settings.DisplayMode, mode, StringComparison.OrdinalIgnoreCase)) return;
+            L10n.Settings.DisplayMode = mode;
+            L10n.Save();
 
-            AnimationHelper.AnimateHeaderChrome(AppBadgeBorder, false, animate: true, withGearSpin: false, slideX: -4);
-            AnimationHelper.AnimateHeaderChrome(TopStatusContainer, false, animate: true, withGearSpin: false, slideX: -5);
-            AnimationHelper.AnimateHeaderChrome(RegularHeaderActions, false, animate: true, withGearSpin: false, slideX: 5);
-
-            if (LeftSidebar.Visibility == Visibility.Visible)
+            if (string.Equals(mode, "minimal", StringComparison.OrdinalIgnoreCase))
             {
-                LeftSidebar.BeginAnimation(OpacityProperty, new DoubleAnimation(LeftSidebar.Opacity, 0, outDur) { EasingFunction = AnimationHelper.EaseInOut });
-                LeftSidebarTransform.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(0, -10, outDur) { EasingFunction = AnimationHelper.EaseInOut });
+                RefreshSettingsUi();
+                var outDur = TimeSpan.FromMilliseconds(150);
+                SettingsView.BeginAnimation(OpacityProperty, new DoubleAnimation(1, 0, outDur) { EasingFunction = AnimationHelper.EaseInOut });
+
+                AnimationHelper.AnimateHeaderChrome(AppBadgeBorder, false, animate: true, withGearSpin: false, slideX: -4);
+                AnimationHelper.AnimateHeaderChrome(TopStatusContainer, false, animate: true, withGearSpin: false, slideX: -5);
+                AnimationHelper.AnimateHeaderChrome(RegularHeaderActions, false, animate: true, withGearSpin: false, slideX: 5);
+
+                if (LeftSidebar.Visibility == Visibility.Visible)
+                {
+                    LeftSidebar.BeginAnimation(OpacityProperty, new DoubleAnimation(LeftSidebar.Opacity, 0, outDur) { EasingFunction = AnimationHelper.EaseInOut });
+                    LeftSidebarTransform.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(0, -10, outDur) { EasingFunction = AnimationHelper.EaseInOut });
+                }
+
+                await Task.Delay(160);
+                if (!IsLoaded || !IsMinimalMode) return;
+
+                SettingsView.Visibility = Visibility.Collapsed;
+                SettingsView.BeginAnimation(OpacityProperty, null);
+                SettingsView.Opacity = 1;
+                SettingsView.RenderTransform = Transform.Identity;
+
+                _activeNav = "workspace";
+                ApplyDisplayModeLayout(animate: true);
             }
-
-            await Task.Delay(160);
-            if (!IsMinimalMode) return;
-
-            SettingsView.Visibility = Visibility.Collapsed;
-            SettingsView.BeginAnimation(OpacityProperty, null);
-            SettingsView.Opacity = 1;
-            SettingsView.RenderTransform = Transform.Identity;
-
-            _activeNav = "workspace";
-            ApplyDisplayModeLayout(animate: true);
+            else
+            {
+                _activeNav = "settings";
+                ApplyDisplayModeLayout(animate: true);
+                RefreshSettingsUi();
+            }
         }
-        else
+        catch (Exception ex)
         {
-            _activeNav = "settings";
-            ApplyDisplayModeLayout(animate: true);
-            RefreshSettingsUi();
+            ProfileStore.Log($"[SetDisplayMode ERROR] {ex}");
         }
     }
 
@@ -332,8 +339,23 @@ public partial class MainWindow
             return;
 
         uint mods = GetCurrentWin32Modifiers();
+        if (!WindowPlacementService.IsValidGlobalHotkey(mods, key))
+        {
+            ShowToast(L10n.T("toast.hotkeyNeedModifier"));
+            return;
+        }
+
         uint vk = (uint)KeyInterop.VirtualKeyFromKey(key);
         if (vk == 0) return;
+
+        string? conflictName = FindInternalHotkeyConflict(mods, vk, excludeProfileId: null, includeNextMonitor: false);
+        if (conflictName != null)
+        {
+            _isRecordingHotkey = false;
+            RefreshSettingsUi();
+            ShowToast(L10n.F("toast.hotkeyDup", WindowPlacementService.FormatHotkey(mods, vk), conflictName));
+            return;
+        }
 
         L10n.Settings.NextMonitorHotkeyMods = mods;
         L10n.Settings.NextMonitorHotkeyVk = vk;

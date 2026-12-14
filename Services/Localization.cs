@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 
@@ -7,7 +8,7 @@ namespace DisplayDeck.Services;
 
 public class AppSettings
 {
-    public string Language { get; set; } = "zh";             // "zh" | "en"
+    public string Language { get; set; } = L10n.DefaultLanguage; // "zh" | "en"
     public string Theme { get; set; } = "system";            // "light" | "dark" | "system"
     public string DisplayMode { get; set; } = "regular";     // "regular" | "minimal"
     public string LaunchScreenMode { get; set; } = "cursor"; // "cursor" | "system" | "monitor"
@@ -25,6 +26,11 @@ public static class L10n
 {
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
     private static string SettingsPath => Path.Combine(ProfileStore.DataDir, "settings.json");
+
+    public static string DefaultLanguage =>
+        CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("zh", StringComparison.OrdinalIgnoreCase)
+            ? "zh"
+            : "en";
 
     public static AppSettings Settings { get; private set; } = new();
     public static string CurrentLang => Settings.Language;
@@ -223,6 +229,8 @@ public static class L10n
         ["toast.hdrFail"] = ("切换 HDR 失败", "Failed to toggle HDR"),
         ["toast.hotkeySaved"] = ("快捷键已更新为 {0}", "Shortcut updated to {0}"),
         ["toast.hotkeyConflict"] = ("全局快捷键 {0} 可能被其他软件占用（窗口内仍可用）", "Global hotkey {0} is in use by another app (still works in-window)"),
+        ["toast.hotkeyNeedModifier"] = ("全局快捷键需包含 Ctrl、Alt、Shift 或 Win 修饰键（F1–F24 除外）", "Global shortcuts require Ctrl, Alt, Shift, or Win (except F1–F24)"),
+        ["toast.hotkeyDup"] = ("快捷键 {0} 已绑定给「{1}」，请更换组合键", "Shortcut {0} is already assigned to \"{1}\""),
         ["toast.movedMonitor"] = ("窗口已移动到显示器 {0}", "Moved window to Display {0}"),
         ["toast.singleMonitor"] = ("当前仅检测到 1 个活动显示器", "Only 1 active display detected"),
         ["confirm.update"] = ("确定用当前正在显示的桌面布局覆盖更新「{0}」的快照吗？", "Overwrite \"{0}\" with the current active display layout?"),
@@ -265,7 +273,7 @@ public static class L10n
                 var s = JsonSerializer.Deserialize<AppSettings>(ProfileStore.ReadSnapshot(SettingsPath), JsonOpts);
                 if (s != null)
                 {
-                    s.Language ??= "zh";
+                    s.Language ??= DefaultLanguage;
                     s.Theme ??= "system";
                     s.DisplayMode ??= "regular";
                     s.LaunchScreenMode ??= "cursor";

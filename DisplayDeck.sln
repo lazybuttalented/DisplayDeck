@@ -5,6 +5,8 @@ VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "DisplayDeck", "DisplayDeck.csproj", "{6E3B7C1A-4D2F-4B8E-9A51-2C7D8E0F1A3B}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "Checks", "Tests\Checks.csproj", "{8B2D4E91-7C3A-4F62-A915-5E4B2D8C7F10}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -15,6 +17,10 @@ Global
 		{6E3B7C1A-4D2F-4B8E-9A51-2C7D8E0F1A3B}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{6E3B7C1A-4D2F-4B8E-9A51-2C7D8E0F1A3B}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{6E3B7C1A-4D2F-4B8E-9A51-2C7D8E0F1A3B}.Release|Any CPU.Build.0 = Release|Any CPU
+		{8B2D4E91-7C3A-4F62-A915-5E4B2D8C7F10}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8B2D4E91-7C3A-4F62-A915-5E4B2D8C7F10}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8B2D4E91-7C3A-4F62-A915-5E4B2D8C7F10}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8B2D4E91-7C3A-4F62-A915-5E4B2D8C7F10}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
