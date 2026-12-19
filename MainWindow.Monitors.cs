@@ -715,6 +715,8 @@ public partial class MainWindow
                     if (chosen == defaultOption)
                     {
                         MonitorControlService.ResetColorProfile(gdiCopy, devKeyCopy);
+                        L10n.Settings.PreferredColorProfilesByUid.Remove(uidCopy);
+                        L10n.Save();
                         if (_monitorHardwareCache != null && _monitorHardwareCache.Controls.TryGetValue(uidCopy, out var ci))
                             ci.CurrentColorProfile = "";
                         ProfileStore.Log($"[Color] Reset color profile on {monNameCopy}");
@@ -723,6 +725,8 @@ public partial class MainWindow
                     else
                     {
                         string applied = MonitorControlService.ApplyColorProfile(gdiCopy, devKeyCopy, chosen);
+                        L10n.Settings.PreferredColorProfilesByUid[uidCopy] = applied;
+                        L10n.Save();
                         if (_monitorHardwareCache != null && _monitorHardwareCache.Controls.TryGetValue(uidCopy, out var ci))
                             ci.CurrentColorProfile = applied;
                         ProfileStore.Log($"[Color] Applied '{applied}' on {monNameCopy}");
@@ -759,6 +763,8 @@ public partial class MainWindow
                     try
                     {
                         string applied = MonitorControlService.ApplyColorProfile(gdiCopy, devKeyCopy, ofd.FileName);
+                        L10n.Settings.PreferredColorProfilesByUid[uidCopy] = applied;
+                        L10n.Save();
                         ProfileStore.Log($"[Color] Loaded & applied '{applied}' on {monNameCopy}");
                         suppressComboEvent = true;
                         var freshInstalled = MonitorControlService.ListInstalledColorProfiles();
@@ -798,6 +804,8 @@ public partial class MainWindow
                 try
                 {
                     MonitorControlService.ResetColorProfile(gdiCopy, devKeyCopy);
+                    L10n.Settings.PreferredColorProfilesByUid.Remove(uidCopy);
+                    L10n.Save();
                     if (_monitorHardwareCache != null && _monitorHardwareCache.Controls.TryGetValue(uidCopy, out var ci))
                         ci.CurrentColorProfile = "";
                     ProfileStore.Log($"[Color] Reset color profile on {monNameCopy}");

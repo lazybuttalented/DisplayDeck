@@ -13,6 +13,7 @@ namespace DisplayDeck;
 public partial class MainWindow
 {
     private bool _suppressSettingsToggles;
+    private int _startupSubOptionAnimGen;
 
     private void UpdateThemePillVisual(string theme, bool animate)
     {
@@ -53,8 +54,11 @@ public partial class MainWindow
         _suppressSettingsToggles = true;
         ToggleTray.IsChecked = s.MinimizeToTrayOnClose;
         ToggleStartup.IsChecked = s.LaunchAtStartup;
+        ToggleStartupReloadColor.IsChecked = s.ReloadColorProfilesOnStartup;
         ToggleConfirm.IsChecked = s.ConfirmDisplaySwitch;
         _suppressSettingsToggles = false;
+
+        UpdateStartupReloadColorVisibility(s.LaunchAtStartup, animate: false);
 
         // Launch Display options: Cursor, System, plus each active connected monitor (1, 2, 3...)
         LaunchScreenOptionsPanel.Children.Clear();
@@ -230,6 +234,17 @@ public partial class MainWindow
         L10n.Save();
     }
 
+    private void UpdateStartupReloadColorVisibility(bool show, bool animate)
+    {
+        AnimationHelper.AnimateVerticalReveal(
+            StartupReloadColorHost,
+            StartupReloadColorCard,
+            StartupReloadColorTranslate,
+            show,
+            animate,
+            ref _startupSubOptionAnimGen);
+    }
+
     private void ToggleStartup_Changed(object sender, RoutedEventArgs e)
     {
         if (_suppressSettingsToggles) return;
@@ -238,6 +253,7 @@ public partial class MainWindow
         {
             L10n.Settings.LaunchAtStartup = want;
             L10n.Save();
+            UpdateStartupReloadColorVisibility(want, animate: true);
             ShowToast(L10n.T(want ? "toast.startupOn" : "toast.startupOff"));
         }
         else
@@ -246,6 +262,17 @@ public partial class MainWindow
             ToggleStartup.IsChecked = !want;
             _suppressSettingsToggles = false;
         }
+    }
+
+    private void ToggleStartupReloadColor_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressSettingsToggles) return;
+        bool want = ToggleStartupReloadColor.IsChecked == true;
+        L10n.Settings.ReloadColorProfilesOnStartup = want;
+        L10n.Save();
+        if (want)
+            _ = Task.Run(() => MonitorControlService.SnapshotActiveColorProfilesToSettings());
+        ShowToast(L10n.T(want ? "toast.startupReloadColorOn" : "toast.startupReloadColorOff"));
     }
 
     private void ToggleConfirm_Changed(object sender, RoutedEventArgs e)

@@ -576,6 +576,102 @@ public static class MonitorControlService
         return appliedCount;
     }
 
+    internal static string? ResolveColorProfileForReload(
+        string uid,
+        IReadOnlyDictionary<string, string>? matchedProfileColorByUid,
+        IReadOnlyDictionary<string, string>? preferredByUid,
+        string? liveCurrentProfile)
+    {
+        if (!string.IsNullOrEmpty(uid))
+        {
+            if (matchedProfileColorByUid != null &&
+                matchedProfileColorByUid.TryGetValue(uid, out var profColor) &&
+                !string.IsNullOrWhiteSpace(profColor))
+                return profColor;
+
+            if (preferredByUid != null &&
+                preferredByUid.TryGetValue(uid, out var prefColor) &&
+                !string.IsNullOrWhiteSpace(prefColor))
+                return prefColor;
+        }
+
+        return string.IsNullOrWhiteSpace(liveCurrentProfile) ? null : liveCurrentProfile;
+    }
+
+    /// <summary>
+    /// Snapshots currently assigned Windows WCS color profiles into settings so enabling
+    /// "Reload color profiles on startup" immediately protects existing monitor ICM/ICC setups.
+    /// </summary>
+    public static int SnapshotActiveColorProfilesToSettings()
+    {
+        int added = 0;
+        try
+        {
+            var controls = ProbeAllActiveControls();
+            foreach (var (uid, ctrl) in controls)
+            {
+                if (string.IsNullOrEmpty(uid) || string.IsNullOrWhiteSpace(ctrl.CurrentColorProfile))
+                    continue;
+                if (!L10n.Settings.PreferredColorProfilesByUid.ContainsKey(uid))
+                {
+                    L10n.Settings.PreferredColorProfilesByUid[uid] = ctrl.CurrentColorProfile;
+                    added++;
+                }
+            }
+            if (added > 0)
+                L10n.Save();
+        }
+        catch (Exception ex)
+        {
+            ProfileStore.Log($"[Startup Color Snapshot] {ex.Message}");
+        }
+        return added;
+    }
+
+    /// <summary>
+    /// Re-applies ICM/ICC color profiles and embedded VCGT calibration LUTs for all active monitors on startup.
+    /// </summary>
+    public static int ReloadColorProfilesOnStartup(List<SavedPath>? matchedProfilePaths = null)
+    {
+        var matchedMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (matchedProfilePaths != null)
+        {
+            foreach (var p in matchedProfilePaths)
+            {
+                string u = DisplayEngine.ExtractUidToken(p.MonitorDevicePath);
+                if (!string.IsNullOrEmpty(u) && !string.IsNullOrWhiteSpace(p.SavedColorProfile))
+                    matchedMap[u] = p.SavedColorProfile;
+            }
+        }
+
+        var preferredSnapshot = new Dictionary<string, string>(
+            L10n.Settings.PreferredColorProfilesByUid,
+            StringComparer.OrdinalIgnoreCase);
+
+        var controls = ProbeAllActiveControls();
+        int reloaded = 0;
+
+        foreach (var (uid, ctrl) in controls)
+        {
+            if (string.IsNullOrEmpty(ctrl.DeviceKey)) continue;
+            string? targetProfile = ResolveColorProfileForReload(uid, matchedMap, preferredSnapshot, ctrl.CurrentColorProfile);
+            if (string.IsNullOrWhiteSpace(targetProfile)) continue;
+
+            try
+            {
+                string applied = ApplyColorProfile(ctrl.GdiName, ctrl.DeviceKey, targetProfile);
+                reloaded++;
+                ProfileStore.Log($"[Startup Color Reload] Applied '{applied}' on {uid}");
+            }
+            catch (Exception ex)
+            {
+                ProfileStore.Log($"[Startup Color Reload ERROR] {uid} ({targetProfile}): {ex.Message}");
+            }
+        }
+
+        return reloaded;
+    }
+
     /// <summary>
     /// Installs an external .icm/.icc color profile file into Windows\System32\spool\drivers\color.
     /// Used directly by elevated `--install-icc` invocations without spawning PowerShell.

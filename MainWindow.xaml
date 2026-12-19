@@ -663,7 +663,7 @@
                                     <Border Height="1" Background="{DynamicResource DividerBrush}" Margin="0,0,0,14"/>
 
                                     <!-- Row 2.3: Launch at Windows Startup -->
-                                    <Grid Margin="0,0,0,14">
+                                    <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="Auto"/>
@@ -677,7 +677,38 @@
                                                   Checked="ToggleStartup_Changed" Unchecked="ToggleStartup_Changed"/>
                                     </Grid>
 
-                                    <Border Height="1" Background="{DynamicResource DividerBrush}" Margin="0,0,0,14"/>
+                                    <!-- Collapsible Sub-Option: Reload ICM / ICC Color Profiles on Startup -->
+                                    <Border x:Name="StartupReloadColorHost" ClipToBounds="True" Height="0" Visibility="Collapsed">
+                                        <Border x:Name="StartupReloadColorCard"
+                                                Margin="0,12,0,0"
+                                                Padding="14,11"
+                                                CornerRadius="8"
+                                                Background="{DynamicResource SurfaceBrush}"
+                                                BorderBrush="{DynamicResource DividerBrush}"
+                                                BorderThickness="1"
+                                                Opacity="0">
+                                            <Border.RenderTransform>
+                                                <TranslateTransform x:Name="StartupReloadColorTranslate" Y="0"/>
+                                            </Border.RenderTransform>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Border Grid.Column="0" Width="3" CornerRadius="1.5" Background="{DynamicResource BrandBrush}" Opacity="0.72" Margin="0,2,12,2"/>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
+                                                    <TextBlock x:Name="SetStartupReloadColorLabel" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                                                    <TextBlock x:Name="SetStartupReloadColorSub" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                                </StackPanel>
+                                                <CheckBox x:Name="ToggleStartupReloadColor" Grid.Column="2" Style="{StaticResource ModernToggleSwitch}"
+                                                          HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                          Checked="ToggleStartupReloadColor_Changed" Unchecked="ToggleStartupReloadColor_Changed"/>
+                                            </Grid>
+                                        </Border>
+                                    </Border>
+
+                                    <Border Height="1" Background="{DynamicResource DividerBrush}" Margin="0,14,0,14"/>
 
                                     <!-- Row 2.4: 15s Switch Confirmation & Auto-Rollback -->
                                     <Grid>

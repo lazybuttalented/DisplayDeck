@@ -17,9 +17,11 @@ public class AppSettings
     public uint NextMonitorHotkeyVk { get; set; } = 0x27;     // VK_RIGHT (Right Arrow) -> Ctrl+Alt+Right
     public bool MinimizeToTrayOnClose { get; set; } = false;
     public bool LaunchAtStartup { get; set; } = false;
+    public bool ReloadColorProfilesOnStartup { get; set; } = false;
     public bool ConfirmDisplaySwitch { get; set; } = true;
     public Dictionary<string, int> PersistedBrightnessCaps { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, bool> BrightnessRawModeByUid { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> PreferredColorProfilesByUid { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 public static class L10n
@@ -178,6 +180,8 @@ public static class L10n
         ["set.tray.sub"] = ("点击右上角关闭按钮后在后台托盘驻留，随时右键一键切换配置或响应全局快捷键", "Keep DisplayDeck in the system tray for 1-click menu switching and global hotkeys"),
         ["set.startup.label"] = ("开机自动启动", "Launch at Windows Startup"),
         ["set.startup.sub"] = ("登录 Windows 时自动在后台托盘静默启动 DisplayDeck（仅建议在颜色配置文件频繁回退回系统默认时开启）", "Start DisplayDeck silently in the system tray when signing in to Windows (recommended only if color profiles frequently reset to system default)"),
+        ["set.startupReloadColor.label"] = ("每次启动时重新加载颜色配置文件", "Reload color profiles on every startup"),
+        ["set.startupReloadColor.sub"] = ("启动时自动重新应用各屏幕的 ICM / ICC 颜色配置文件与校色表（LUT），防止系统重启后回退回默认色彩", "Automatically re-apply each display's ICM / ICC color profile and calibration LUT on launch to prevent Windows from reverting to default colors"),
         ["set.confirm.label"] = ("切换后 15 秒安全确认与自动回滚", "15-Second Switch Confirmation & Auto-Rollback"),
         ["set.confirm.sub"] = ("应用新布局后弹出倒计时确认窗口；若异常黑屏或未确认，15 秒后自动恢复上一个布局", "Show a 15s confirmation countdown after switching; reverts automatically if unconfirmed"),
         ["set.toggle.on"] = ("已开启", "On"),
@@ -261,6 +265,8 @@ public static class L10n
         ["toast.profileHotkeyConflict"] = ("配置「{0}」的全局快捷键 {1} 被其他软件占用", "Global hotkey {1} for \"{0}\" is in use by another app"),
         ["toast.startupOn"] = ("已开启开机自动启动（后台托盘驻留）", "Launch at startup enabled (minimized to tray)"),
         ["toast.startupOff"] = ("已关闭开机自动启动", "Launch at startup disabled"),
+        ["toast.startupReloadColorOn"] = ("已开启启动时自动重新加载 ICM / ICC 颜色配置", "Auto-reload ICM / ICC color profiles on startup enabled"),
+        ["toast.startupReloadColorOff"] = ("已关闭启动时自动重新加载颜色配置", "Auto-reload color profiles on startup disabled"),
         ["toast.brightColorApplied"] = ("已同步恢复亮度与 ICM 颜色配置", "Restored saved brightness & ICM color profiles"),
     };
 
@@ -284,6 +290,9 @@ public static class L10n
                     s.BrightnessRawModeByUid = s.BrightnessRawModeByUid != null
                         ? new Dictionary<string, bool>(s.BrightnessRawModeByUid, StringComparer.OrdinalIgnoreCase)
                         : new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+                    s.PreferredColorProfilesByUid = s.PreferredColorProfilesByUid != null
+                        ? new Dictionary<string, string>(s.PreferredColorProfilesByUid, StringComparer.OrdinalIgnoreCase)
+                        : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     Settings = s;
                 }
             }

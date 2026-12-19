@@ -138,6 +138,11 @@ public partial class MainWindow : Window
             WindowPlacementService.PositionOnStartup(this, L10n.Settings, showWindow: !_startMinimized);
             UpdateWindowStateVisuals();
 
+            if (L10n.Settings.LaunchAtStartup && L10n.Settings.ReloadColorProfilesOnStartup)
+            {
+                _ = ReloadStartupColorProfilesAsync(delayMs: _startMinimized ? 900 : 500);
+            }
+
             if (_startMinimized)
             {
                 RootBorder.Opacity = 0;
@@ -205,6 +210,24 @@ public partial class MainWindow : Window
     {
         _allowRealExit = true;
         Close();
+    }
+
+    private async System.Threading.Tasks.Task ReloadStartupColorProfilesAsync(int delayMs)
+    {
+        try
+        {
+            if (delayMs > 0) await System.Threading.Tasks.Task.Delay(delayMs);
+            var matched = _customProfiles.FirstOrDefault(p =>
+                p.Id == _activeProfileId && p.IncludeBrightnessAndColor && p.Paths.Count > 0);
+            int reloaded = await System.Threading.Tasks.Task.Run(() =>
+                MonitorControlService.ReloadColorProfilesOnStartup(matched?.Paths));
+            if (reloaded > 0)
+                InvalidateMonitorCache();
+        }
+        catch (Exception ex)
+        {
+            ProfileStore.Log($"[Startup Color Reload] {ex.Message}");
+        }
     }
 
     protected override void OnClosing(CancelEventArgs e)
@@ -413,6 +436,8 @@ public partial class MainWindow : Window
         SetTraySub.Text = L10n.T("set.tray.sub");
         SetStartupLabel.Text = L10n.T("set.startup.label");
         SetStartupSub.Text = L10n.T("set.startup.sub");
+        SetStartupReloadColorLabel.Text = L10n.T("set.startupReloadColor.label");
+        SetStartupReloadColorSub.Text = L10n.T("set.startupReloadColor.sub");
         SetConfirmLabel.Text = L10n.T("set.confirm.label");
         SetConfirmSub.Text = L10n.T("set.confirm.sub");
 

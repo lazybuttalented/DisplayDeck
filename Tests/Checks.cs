@@ -141,6 +141,14 @@ internal static class Checks
         Assert(!WindowPlacementService.IsValidGlobalHotkey(0, Key.D1), "hotkey rejects bare digit");
         Assert(WindowPlacementService.IsValidGlobalHotkey(0, Key.F9), "hotkey allows function key");
         Assert(WindowPlacementService.IsValidGlobalHotkey(0x0003, Key.Right), "hotkey allows Ctrl+Alt+Right");
+
+        // 6. Startup color profile reload resolution priority (matched profile > preferred > live WCS)
+        var matchedColors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["UID1"] = "ProfileA.icm" };
+        var prefColors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["UID1"] = "PrefA.icm", ["UID2"] = "PrefB.icc" };
+        Assert(MonitorControlService.ResolveColorProfileForReload("UID1", matchedColors, prefColors, "LiveA.icm") == "ProfileA.icm", "startup color reload prefers matched profile");
+        Assert(MonitorControlService.ResolveColorProfileForReload("UID2", matchedColors, prefColors, "LiveB.icm") == "PrefB.icc", "startup color reload falls back to saved preference");
+        Assert(MonitorControlService.ResolveColorProfileForReload("UID3", matchedColors, prefColors, "LiveC.icm") == "LiveC.icm", "startup color reload falls back to live WCS profile");
+        Assert(MonitorControlService.ResolveColorProfileForReload("UID4", matchedColors, prefColors, "") == null, "startup color reload skips monitors without profile");
     }
 
     [STAThread]
@@ -166,6 +174,12 @@ internal static class Checks
             L10n.Load();
             Assert(L10n.CurrentLang==L10n.DefaultLanguage && L10n.Settings.Theme=="system","settings defaults");
             Assert(!L10n.Settings.LaunchAtStartup, "startup disabled by default");
+            Assert(!L10n.Settings.ReloadColorProfilesOnStartup, "startup color reload disabled by default");
+            L10n.Settings.ReloadColorProfilesOnStartup = true;
+            L10n.Settings.PreferredColorProfilesByUid["UID100"] = "Sample.icm";
+            L10n.Save();
+            L10n.Load();
+            Assert(L10n.Settings.ReloadColorProfilesOnStartup && L10n.Settings.PreferredColorProfilesByUid["UID100"] == "Sample.icm", "startup color reload preference round trip");
             var matches = typeof(StartupService).GetMethod("IsCurrentApp", BindingFlags.Static|BindingFlags.NonPublic)!;
             Assert(!(bool)matches.Invoke(null, ["\"C:\\old\\DisplayDeck.exe\" --minimized"])! &&
                 (bool)matches.Invoke(null, [$"\"{Environment.ProcessPath}\" --minimized"])!, "startup scoped to active installation");

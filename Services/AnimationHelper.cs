@@ -143,4 +143,103 @@ public static class AnimationHelper
         fe.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, dur) { BeginTime = delay, EasingFunction = EaseInOut });
         trans.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(10, 0, dur) { BeginTime = delay, EasingFunction = EaseInOut });
     }
+
+    /// <summary>
+    /// Smoothly expands or collapses a clipped child container vertically while gliding and fading its inner content
+    /// using DisplayDeck's standard CubicEase curves.
+    /// </summary>
+    public static void AnimateVerticalReveal(
+        FrameworkElement host,
+        FrameworkElement inner,
+        TranslateTransform innerTranslate,
+        bool show,
+        bool animate,
+        ref int generation,
+        int expandMs = 220,
+        int collapseMs = 190)
+    {
+        int myGen = ++generation;
+        host.Tag = myGen;
+
+        if (!animate)
+        {
+            host.BeginAnimation(FrameworkElement.HeightProperty, null);
+            inner.BeginAnimation(UIElement.OpacityProperty, null);
+            innerTranslate.BeginAnimation(TranslateTransform.YProperty, null);
+            host.Height = show ? double.NaN : 0;
+            host.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            inner.Opacity = show ? 1 : 0;
+            innerTranslate.Y = 0;
+            return;
+        }
+
+        if (show)
+        {
+            double startH = host.Visibility == Visibility.Visible ? Math.Max(0, host.ActualHeight) : 0;
+            host.Visibility = Visibility.Visible;
+
+            double measureW = host.ActualWidth;
+            if (measureW <= 1 && host.Parent is FrameworkElement parent && parent.ActualWidth > 1)
+                measureW = parent.ActualWidth;
+            if (measureW <= 1) measureW = 600;
+
+            inner.Measure(new Size(measureW, double.PositiveInfinity));
+            double targetH = inner.DesiredSize.Height;
+            if (targetH <= 0) targetH = 64;
+
+            var dur = TimeSpan.FromMilliseconds(expandMs);
+            var hAnim = new DoubleAnimation(startH, targetH, dur) { EasingFunction = EaseInOut };
+            int capturedGen = myGen;
+            hAnim.Completed += (_, _) =>
+            {
+                if (host.Tag is int curGen && curGen != capturedGen) return;
+                host.BeginAnimation(FrameworkElement.HeightProperty, null);
+                host.Height = double.NaN; // restore Auto so window resize / language wrap never clips
+            };
+            host.Tag = capturedGen;
+            host.BeginAnimation(FrameworkElement.HeightProperty, hAnim);
+
+            double startOpacity = startH > 1 ? inner.Opacity : 0;
+            double startY = startH > 1 ? innerTranslate.Y : -10;
+            inner.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(startOpacity, 1, TimeSpan.FromMilliseconds(Math.Max(120, expandMs - 20))) { EasingFunction = EaseOut });
+            innerTranslate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(startY, 0, dur) { EasingFunction = EaseOut });
+        }
+        else
+        {
+            if (host.Visibility != Visibility.Visible)
+            {
+                host.Height = 0;
+                return;
+            }
+
+            double startH = Math.Max(0, host.ActualHeight);
+            if (startH <= 0.5)
+            {
+                host.BeginAnimation(FrameworkElement.HeightProperty, null);
+                host.Height = 0;
+                host.Visibility = Visibility.Collapsed;
+                inner.Opacity = 0;
+                innerTranslate.Y = 0;
+                return;
+            }
+
+            var dur = TimeSpan.FromMilliseconds(collapseMs);
+            var hAnim = new DoubleAnimation(startH, 0, dur) { EasingFunction = EaseInOut };
+            int capturedGen = myGen;
+            hAnim.Completed += (_, _) =>
+            {
+                if (host.Tag is int curGen && curGen != capturedGen) return;
+                host.BeginAnimation(FrameworkElement.HeightProperty, null);
+                host.Height = 0;
+                host.Visibility = Visibility.Collapsed;
+                innerTranslate.BeginAnimation(TranslateTransform.YProperty, null);
+                innerTranslate.Y = 0;
+            };
+            host.Tag = capturedGen;
+            host.BeginAnimation(FrameworkElement.HeightProperty, hAnim);
+
+            inner.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(inner.Opacity, 0, TimeSpan.FromMilliseconds(Math.Max(100, collapseMs - 45))) { EasingFunction = EaseIn });
+            innerTranslate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(innerTranslate.Y, -8, dur) { EasingFunction = EaseInOut });
+        }
+    }
 }
