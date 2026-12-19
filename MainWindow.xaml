@@ -695,7 +695,7 @@
                             </Border>
 
                             <!-- TOOL 2: DESKTOP WALLPAPER STUDIO -->
-                            <Border Background="{DynamicResource ElevatedBrush}" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="1" CornerRadius="10" Padding="16,15">
+                            <Border Background="{DynamicResource ElevatedBrush}" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="1" CornerRadius="10" Padding="16,15" Margin="0,0,0,14">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto"/>
@@ -714,6 +714,29 @@
                                     </StackPanel>
                                     <Button x:Name="ToolsWallpaperOpenBtn" Grid.Column="2" Style="{StaticResource PrimaryBtn}"
                                             Padding="15,8" VerticalAlignment="Center" Click="OpenWallpaperTool_Click"/>
+                                </Grid>
+                            </Border>
+
+                            <!-- TOOL 3: SCREEN ALIGNMENT RULERS -->
+                            <Border Background="{DynamicResource ElevatedBrush}" BorderBrush="{DynamicResource DividerBrush}" BorderThickness="1" CornerRadius="10" Padding="16,15">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0" Width="36" Height="36" CornerRadius="9" Background="{DynamicResource BrandSoftBrush}" Margin="0,0,13,0" VerticalAlignment="Center">
+                                        <Path Data="M 3,4 A 11,11 0 0 1 13,4 M 8,2 V 6.5 M 4.5,3.2 V 5.6 M 11.5,3.2 V 5.6 M 2.5,9.5 H 13.5 A 1,1 0 0 1 14.5,10.5 V 12.8 A 1,1 0 0 1 13.5,13.8 H 2.5 A 1,1 0 0 1 1.5,12.8 V 10.5 A 1,1 0 0 1 2.5,9.5 Z M 8,9.5 V 13.8 M 5,9.5 V 11.8 M 11,9.5 V 11.8"
+                                              Stroke="{DynamicResource BrandBrush}" StrokeThickness="1.4"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                              Width="17" Height="17" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,16,0">
+                                        <TextBlock x:Name="ToolsAlignTitle" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                                        <TextBlock x:Name="ToolsAlignSub" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                    <Button x:Name="ToolsAlignOpenBtn" Grid.Column="2" Style="{StaticResource PrimaryBtn}"
+                                            Padding="15,8" VerticalAlignment="Center" Click="OpenAlignTool_Click"/>
                                 </Grid>
                             </Border>
                         </StackPanel>

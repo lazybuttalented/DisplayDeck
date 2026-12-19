@@ -427,6 +427,10 @@ public partial class MainWindow : Window
         ToolsWallpaperSub.Text = L10n.T("tools.wallpaper.sub");
         ToolsWallpaperOpenBtn.Content = L10n.T("tools.wallpaper.open");
 
+        ToolsAlignTitle.Text = L10n.T("tools.align.title");
+        ToolsAlignSub.Text = L10n.T("tools.align.sub");
+        ToolsAlignOpenBtn.Content = L10n.T("tools.align.open");
+
         // Settings static texts
         SetTitleText.Text = L10n.T("set.title");
         SetSubText.Text = L10n.T("set.sub");
@@ -1227,6 +1231,14 @@ public partial class MainWindow : Window
         var dlg = new WallpaperDialog { Owner = this };
         if (dlg.ShowDialog() == true && dlg.AppliedMonitorCount > 0)
             ShowToast(L10n.F("wp.appliedToast", dlg.AppliedMonitorCount));
+    }
+
+    private void OpenAlignTool_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new DisplayAlignDialog { Owner = this };
+        dlg.ShowDialog();
+        if (dlg.DidApplyAnyChange)
+            RefreshAll();
     }
 
     private void OpenLog_Click(object sender, RoutedEventArgs e)

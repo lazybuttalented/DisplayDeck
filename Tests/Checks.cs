@@ -168,6 +168,34 @@ internal static class Checks
         var resized = WallpaperService.ComputeSnappedResize(new Rect(0, 0, 1000, 500), "BR", 200, 90, aspectRatio: 2.0, minWidth: 100, maxWidth: 4000, [new Rect(0, 0, 1920, 1080)], snapEnabled: false, snapThreshold: 10);
         Assert(Math.Abs(resized.Rect.Left) < 0.01 && Math.Abs(resized.Rect.Top) < 0.01 && Math.Abs(resized.Rect.Width / resized.Rect.Height - 2.0) < 0.001,
             "wallpaper corner resize locks aspect ratio and opposite anchor");
+
+        // 8. Display alignment ruler math (vertical 16:9 + 9:16, horizontal stacked, inverse tick & cloned primary normalization)
+        var refLand = new Rect(0, 0, 3840, 2160);
+        var tgtPort = new Rect(3840, -1117, 2160, 3840);
+        Assert(DisplayAlignService.DetectPreferredAxis(refLand, tgtPort) == AlignAxis.Vertical, "align detects side-by-side vertical axis");
+        Assert(DisplayAlignService.DetectPreferredAxis(refLand, new Rect(0, -2160, 3840, 2160)) == AlignAxis.Horizontal, "align detects stacked horizontal axis");
+
+        var posZero = DisplayAlignService.ComputeAlignedPosition(refLand, tgtPort, AlignAxis.Vertical, 0);
+        Assert(posZero.NewLeft == 3840 && posZero.NewTop == -840, "align tick 0 centers portrait on landscape");
+
+        var posPlus25 = DisplayAlignService.ComputeAlignedPosition(refLand, tgtPort, AlignAxis.Vertical, 25);
+        Assert(posPlus25.NewTop == 120, "align tick +25 shifts portrait down so +25 meets ref 0");
+
+        var posMinus25 = DisplayAlignService.ComputeAlignedPosition(refLand, tgtPort, AlignAxis.Vertical, -25);
+        Assert(posMinus25.NewTop == -1800, "align tick -25 shifts portrait up so -25 meets ref 0");
+
+        double invTick = DisplayAlignService.ComputeCurrentTickAtReferenceZero(refLand, new Rect(3840, 120, 2160, 3840), AlignAxis.Vertical);
+        Assert(Math.Abs(invTick - 25.0) < 0.1, "align inverse tick matches +25");
+
+        var movedClonePaths = DisplayAlignService.BuildMovedPaths(
+            [
+                new SavedPath { SrcPosX = 0, SrcPosY = 0 },
+                new SavedPath { SrcPosX = -3840, SrcPosY = 0 },
+                new SavedPath { SrcPosX = -3840, SrcPosY = 0 }
+            ],
+            oldTargetLeft: -3840, oldTargetTop: 0, newTargetLeft: -3840, newTargetTop: 240);
+        Assert(movedClonePaths[0].SrcPosY == 0 && movedClonePaths[1].SrcPosY == 240 && movedClonePaths[2].SrcPosY == 240,
+            "align moves cloned output group together");
     }
 
     [STAThread]
