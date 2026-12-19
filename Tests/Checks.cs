@@ -149,6 +149,25 @@ internal static class Checks
         Assert(MonitorControlService.ResolveColorProfileForReload("UID2", matchedColors, prefColors, "LiveB.icm") == "PrefB.icc", "startup color reload falls back to saved preference");
         Assert(MonitorControlService.ResolveColorProfileForReload("UID3", matchedColors, prefColors, "LiveC.icm") == "LiveC.icm", "startup color reload falls back to live WCS profile");
         Assert(MonitorControlService.ResolveColorProfileForReload("UID4", matchedColors, prefColors, "") == null, "startup color reload skips monitors without profile");
+
+        // 7. Wallpaper auto-fit (9x16 portrait) & magnetic snap math
+        var portraitMon = new Rect(3840, 0, 2160, 3840);
+        var fitPortrait = WallpaperService.ComputeAutoFitRect(portraitMon, 3840, 2160, cover: true);
+        Assert(Math.Abs(fitPortrait.Height - 3840) < 0.01 && fitPortrait.Width > 2160
+            && Math.Abs((fitPortrait.Left + fitPortrait.Width / 2.0) - (portraitMon.Left + portraitMon.Width / 2.0)) < 0.01,
+            "wallpaper cover auto-fit centers on 9x16 portrait screen");
+
+        var snapCorner = WallpaperService.ComputeSnappedMove(new Rect(3845, 4, 2160, 3840), [portraitMon], threshold: 10);
+        Assert(Math.Abs(snapCorner.X - 3840) < 0.01 && Math.Abs(snapCorner.Y - 0) < 0.01 && snapCorner.GuideX == 3840 && snapCorner.GuideY == 0,
+            "wallpaper drag snaps to monitor corner");
+
+        var snapCenter = WallpaperService.ComputeSnappedMove(new Rect(3840 + 580 + 4, 960 - 5, 1000, 1920), [portraitMon], threshold: 10);
+        Assert(Math.Abs((snapCenter.X + 500) - (3840 + 1080)) < 0.01 && Math.Abs((snapCenter.Y + 960) - 1920) < 0.01,
+            "wallpaper drag snaps to monitor center midpoint");
+
+        var resized = WallpaperService.ComputeSnappedResize(new Rect(0, 0, 1000, 500), "BR", 200, 90, aspectRatio: 2.0, minWidth: 100, maxWidth: 4000, [new Rect(0, 0, 1920, 1080)], snapEnabled: false, snapThreshold: 10);
+        Assert(Math.Abs(resized.Rect.Left) < 0.01 && Math.Abs(resized.Rect.Top) < 0.01 && Math.Abs(resized.Rect.Width / resized.Rect.Height - 2.0) < 0.001,
+            "wallpaper corner resize locks aspect ratio and opposite anchor");
     }
 
     [STAThread]

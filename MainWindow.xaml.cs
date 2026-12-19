@@ -43,6 +43,8 @@ public partial class MainWindow : Window
     private TrayService? _trayService;
     private int _themeTransitionGen;
     private int _toastGen;
+    private bool _toolsCliExpanded;
+    private int _toolsCliAnimGen;
 
     private List<DisplayProfile> AllProfiles => _customProfiles.Concat(_systemPresets).ToList();
     private bool IsMinimalMode => string.Equals(L10n.Settings.DisplayMode, "minimal", StringComparison.OrdinalIgnoreCase);
@@ -393,6 +395,8 @@ public partial class MainWindow : Window
         MonRescanText.Text = L10n.T("mon.rescan");
         MonSaveBtn.Content = L10n.T("mon.saveNow");
 
+        ToolsPageTitleText.Text = L10n.T("tools.pageTitle");
+        ToolsPageSubText.Text = L10n.T("tools.pageSub");
         ToolsTitleText.Text = L10n.T("tools.title");
         ToolsSubText.Text = L10n.T("tools.sub");
         ToolsCliHeader.Text = L10n.T("tools.cliHeader");
@@ -408,11 +412,20 @@ public partial class MainWindow : Window
               "DisplayDeck.exe --mode clone                 # 镜像复制显示\n" +
               "DisplayDeck.exe --minimized                  # 启动后直接后台驻留托盘";
 
-        ToolsExportBtn.Content = L10n.T("tools.export");
-        ToolsImportBtn.Content = L10n.T("tools.import");
-        ToolsShortcutBtn.Content = L10n.T("tools.createDesktop");
-        ToolsDataBtn.Content = L10n.T("tools.openData");
-        ToolsLogBtn.Content = L10n.T("tools.openLog");
+        ToolsExportLabel.Text = L10n.T("tools.export");
+        ToolsExportSub.Text = L10n.T("tools.exportSub");
+        ToolsImportLabel.Text = L10n.T("tools.import");
+        ToolsImportSub.Text = L10n.T("tools.importSub");
+        ToolsShortcutLabel.Text = L10n.T("tools.createDesktop");
+        ToolsShortcutSub.Text = L10n.T("tools.createDesktopSub");
+        ToolsDataLabel.Text = L10n.T("tools.openData");
+        ToolsDataSub.Text = L10n.T("tools.openDataSub");
+        ToolsLogLabel.Text = L10n.T("tools.openLog");
+        ToolsLogSub.Text = L10n.T("tools.openLogSub");
+
+        ToolsWallpaperTitle.Text = L10n.T("tools.wallpaper.title");
+        ToolsWallpaperSub.Text = L10n.T("tools.wallpaper.sub");
+        ToolsWallpaperOpenBtn.Content = L10n.T("tools.wallpaper.open");
 
         // Settings static texts
         SetTitleText.Text = L10n.T("set.title");
@@ -1190,6 +1203,30 @@ public partial class MainWindow : Window
         if (MonitorsView.Visibility != Visibility.Visible)
             _ = PrewarmMonitorCacheAsync();
         ShowToast(L10n.T("toast.refreshed"));
+    }
+
+    private void ToolsCliAccordion_Click(object sender, RoutedEventArgs e)
+    {
+        _toolsCliExpanded = !_toolsCliExpanded;
+        AnimationHelper.AnimateVerticalReveal(
+            ToolsCliAccordionHost,
+            ToolsCliAccordionBody,
+            ToolsCliAccordionTranslate,
+            _toolsCliExpanded,
+            animate: true,
+            ref _toolsCliAnimGen);
+
+        ToolsCliChevronRotate.BeginAnimation(
+            RotateTransform.AngleProperty,
+            new DoubleAnimation(ToolsCliChevronRotate.Angle, _toolsCliExpanded ? 180 : 0, TimeSpan.FromMilliseconds(210))
+            { EasingFunction = AnimationHelper.EaseInOut });
+    }
+
+    private void OpenWallpaperTool_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new WallpaperDialog { Owner = this };
+        if (dlg.ShowDialog() == true && dlg.AppliedMonitorCount > 0)
+            ShowToast(L10n.F("wp.appliedToast", dlg.AppliedMonitorCount));
     }
 
     private void OpenLog_Click(object sender, RoutedEventArgs e)
