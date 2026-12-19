@@ -275,6 +275,7 @@ public static class MonitorControlService
     public static Dictionary<string, MonitorHardwareControlInfo> ProbeAllActiveControls(Dictionary<string, uint>? techByUid = null)
     {
         var map = new Dictionary<string, MonitorHardwareControlInfo>(StringComparer.OrdinalIgnoreCase);
+        var ambiguous = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // If caller didn't pass output technology map, resolve quickly from CCD active layout
         if (techByUid == null)
@@ -389,7 +390,7 @@ public static class MonitorControlService
                         }
                     }
 
-                    map[uid] = info;
+                    if (!map.TryAdd(uid, info)) ambiguous.Add(uid);
                 }
             }
             finally
@@ -401,6 +402,7 @@ public static class MonitorControlService
             return true;
         }, IntPtr.Zero);
 
+        foreach (string uid in ambiguous) map.Remove(uid);
         return map;
     }
 
@@ -527,25 +529,42 @@ public static class MonitorControlService
     /// <summary>
     /// Restores saved brightness (WMI or DDC/CI with actual hardware range and ambient-cap scaling awareness) and ICM/ICC color profiles for a profile's paths.
     /// </summary>
-    public static int ApplySavedBrightnessAndColor(List<SavedPath> paths)
+    internal sealed class MediaResult
     {
-        if (paths == null || paths.Count == 0) return 0;
-        if (!paths.Any(p => p.SavedBrightness.HasValue || p.SavedColorProfile != null)) return 0;
-
-        var controls = ProbeAllActiveControls();
-        int appliedCount = 0;
-
-        foreach (var p in paths)
+        internal int Applied;
+        internal readonly List<string> Issues = new();
+        internal void Record(string name, bool success)
         {
-            string uid = DisplayEngine.ExtractUidToken(p.MonitorDevicePath);
-            if (string.IsNullOrEmpty(uid) || !controls.TryGetValue(uid, out var ctrl)) continue;
+            if (success) Applied++;
+            else Issues.Add(name);
+        }
+    }
 
+    internal static MediaResult ApplySavedBrightnessAndColor(List<SavedPath> paths, Func<bool>? stopped = null)
+    {
+        var result = new MediaResult();
+        var requested = paths.Where(p => p.SavedBrightness.HasValue || p.SavedColorProfile != null).ToList();
+        if (requested.Count == 0) return result;
+        var controls = ProbeAllActiveControls();
+        foreach (var p in requested)
+        {
+            if (stopped?.Invoke() == true) break;
+            string uid = DisplayEngine.ExtractUidToken(p.MonitorDevicePath);
+            string label = p.MonitorName;
+            if (string.IsNullOrEmpty(uid) || !controls.TryGetValue(uid, out var ctrl) ||
+                paths.Count(x => string.Equals(DisplayEngine.ExtractUidToken(x.MonitorDevicePath), uid, StringComparison.OrdinalIgnoreCase)) != 1)
+            {
+                result.Issues.Add(label + (L10n.IsEnglish ? " unavailable or ambiguous" : " 不可用或身份不明确"));
+                continue;
+            }
+            string brightness = label + (L10n.IsEnglish ? " brightness" : " 亮度");
+            if (p.SavedBrightness.HasValue && !ctrl.BrightnessSupported) result.Issues.Add(brightness);
             if (p.SavedBrightness.HasValue && ctrl.BrightnessSupported)
             {
                 int desiredPct = Math.Clamp(p.SavedBrightness.Value, 0, 100);
                 if (ctrl.IsWmiBrightness)
                 {
-                    if (TrySetWmiBrightness(desiredPct)) appliedCount++;
+                    result.Record(brightness, TrySetWmiBrightness(desiredPct));
                 }
                 else
                 {
@@ -556,10 +575,12 @@ public static class MonitorControlService
                         targetPct = Math.Clamp((int)Math.Round(Math.Min(desiredPct, cap) * 100.0 / cap), 0, 100);
                     }
                     int ddcTarget = MapBrightnessPercentToHardware(targetPct, ctrl.BrightnessMin, ctrl.BrightnessMax);
-                    if (SetBrightness(ctrl.GdiName, ctrl.PhysicalIndex, ddcTarget, ctrl.BrightnessMin, ctrl.BrightnessMax)) appliedCount++;
+                    result.Record(brightness, SetBrightness(ctrl.GdiName, ctrl.PhysicalIndex, ddcTarget, ctrl.BrightnessMin, ctrl.BrightnessMax));
                 }
             }
 
+            if (stopped?.Invoke() == true) break;
+            if (p.SavedColorProfile != null && string.IsNullOrEmpty(ctrl.DeviceKey)) result.Issues.Add(label + " ICC");
             if (p.SavedColorProfile != null && !string.IsNullOrEmpty(ctrl.DeviceKey))
             {
                 try
@@ -568,12 +589,12 @@ public static class MonitorControlService
                         ResetColorProfile(ctrl.GdiName, ctrl.DeviceKey);
                     else
                         ApplyColorProfile(ctrl.GdiName, ctrl.DeviceKey, p.SavedColorProfile);
-                    appliedCount++;
+                    result.Applied++;
                 }
-                catch { }
+                catch (Exception ex) { result.Issues.Add($"{label} ICC: {ex.Message}"); }
             }
         }
-        return appliedCount;
+        return result;
     }
 
     internal static string? ResolveColorProfileForReload(
@@ -602,12 +623,12 @@ public static class MonitorControlService
     /// Snapshots currently assigned Windows WCS color profiles into settings so enabling
     /// "Reload color profiles on startup" immediately protects existing monitor ICM/ICC setups.
     /// </summary>
-    public static int SnapshotActiveColorProfilesToSettings()
+    public static async System.Threading.Tasks.Task<int> SnapshotActiveColorProfilesToSettingsAsync()
     {
         int added = 0;
         try
         {
-            var controls = ProbeAllActiveControls();
+            var controls = await System.Threading.Tasks.Task.Run(() => ProbeAllActiveControls());
             foreach (var (uid, ctrl) in controls)
             {
                 if (string.IsNullOrEmpty(uid) || string.IsNullOrWhiteSpace(ctrl.CurrentColorProfile))
@@ -672,10 +693,17 @@ public static class MonitorControlService
         return reloaded;
     }
 
-    /// <summary>
-    /// Installs an external .icm/.icc color profile file into Windows\System32\spool\drivers\color.
-    /// Used directly by elevated `--install-icc` invocations without spawning PowerShell.
-    /// </summary>
+    internal static void CheckSameProfile(string source, string existing)
+    {
+        using var a = File.OpenRead(source);
+        using var b = File.OpenRead(existing);
+        if (a.Length != b.Length || !System.Security.Cryptography.SHA256.HashData(a)
+            .SequenceEqual(System.Security.Cryptography.SHA256.HashData(b)))
+            throw new IOException(L10n.IsEnglish
+                ? "A different color profile has the same name. Rename the file and retry."
+                : "同名颜色配置内容不同，请重命名后重试。");
+    }
+
     internal static void InstallColorProfileFile(string sourcePath)
     {
         string fullSrc = Path.GetFullPath(sourcePath);
@@ -694,10 +722,11 @@ public static class MonitorControlService
         if (string.Equals(fullSrc, Path.GetFullPath(systemDest), StringComparison.OrdinalIgnoreCase))
             return;
 
+        if (File.Exists(systemDest)) { CheckSameProfile(fullSrc, systemDest); return; }
         if (!InstallColorProfileW(null, fullSrc) && !File.Exists(systemDest))
         {
             Directory.CreateDirectory(WindowsColorFolder);
-            File.Copy(fullSrc, systemDest, overwrite: true);
+            File.Copy(fullSrc, systemDest, overwrite: false);
         }
     }
 
@@ -740,16 +769,21 @@ public static class MonitorControlService
                         WindowStyle = ProcessWindowStyle.Hidden
                     };
                     using var proc = Process.Start(psi);
-                    proc?.WaitForExit(15000);
+                    if (proc == null || !proc.WaitForExit(15000))
+                        throw new TimeoutException(L10n.IsEnglish ? "Color profile installation timed out." : "安装颜色配置超时。");
+                    if (proc.ExitCode != 0)
+                        throw new IOException(L10n.IsEnglish ? "Color profile installation failed." : "安装颜色配置失败。");
                     if (!File.Exists(systemDest))
                         throw new InvalidOperationException(L10n.IsEnglish
                             ? "Could not install profile into Windows Color folder (administrator permission required)."
                             : "未能将颜色配置文件安装到 Windows 颜色目录（需要管理员权限）。");
                 }
             }
+            CheckSameProfile(profilePathOrName, systemDest);
         }
 
-        WcsSetUsePerUserProfiles(deviceKey, CLASS_MONITOR, true);
+        if (!WcsSetUsePerUserProfiles(deviceKey, CLASS_MONITOR, true))
+            throw new InvalidOperationException($"WcsSetUsePerUserProfiles failed ({Marshal.GetLastWin32Error()})");
         WcsAssociateColorProfileWithDevice(WCS_SCOPE_CURRENT_USER, fileName, deviceKey);
         bool ok = WcsSetDefaultColorProfile(WCS_SCOPE_CURRENT_USER, deviceKey, CPT_ICC, CPST_NONE, 0, fileName);
         if (!ok)
@@ -770,7 +804,8 @@ public static class MonitorControlService
     {
         if (string.IsNullOrWhiteSpace(deviceKey)) return;
         WcsSetDefaultColorProfile(WCS_SCOPE_CURRENT_USER, deviceKey, CPT_ICC, CPST_NONE, 0, null);
-        WcsSetUsePerUserProfiles(deviceKey, CLASS_MONITOR, false);
+        if (!WcsSetUsePerUserProfiles(deviceKey, CLASS_MONITOR, false))
+            throw new InvalidOperationException($"WcsSetUsePerUserProfiles failed ({Marshal.GetLastWin32Error()})");
         ApplyLinearGammaRamp(gdiName);
     }
 

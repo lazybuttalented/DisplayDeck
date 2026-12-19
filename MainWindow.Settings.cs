@@ -271,15 +271,22 @@ public partial class MainWindow
         L10n.Settings.ReloadColorProfilesOnStartup = want;
         L10n.Save();
         if (want)
-            _ = Task.Run(() => MonitorControlService.SnapshotActiveColorProfilesToSettings());
+            _ = MonitorControlService.SnapshotActiveColorProfilesToSettingsAsync();
         ShowToast(L10n.T(want ? "toast.startupReloadColorOn" : "toast.startupReloadColorOff"));
     }
 
     private void ToggleConfirm_Changed(object sender, RoutedEventArgs e)
     {
         if (_suppressSettingsToggles) return;
+        bool previous = L10n.Settings.ConfirmDisplaySwitch;
         L10n.Settings.ConfirmDisplaySwitch = ToggleConfirm.IsChecked == true;
-        L10n.Save();
+        if (!L10n.Save())
+        {
+            L10n.Settings.ConfirmDisplaySwitch = previous;
+            _suppressSettingsToggles = true;
+            ToggleConfirm.IsChecked = previous;
+            _suppressSettingsToggles = false;
+        }
     }
 
     private async void SetDisplayMode(string mode)

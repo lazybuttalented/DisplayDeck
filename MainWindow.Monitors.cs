@@ -23,6 +23,7 @@ public partial class MainWindow
         public DateTime ProbedAtUtc { get; init; } = DateTime.UtcNow;
     }
 
+    private readonly Dictionary<string, BrightnessQueue> _brightnessQueues = new(StringComparer.OrdinalIgnoreCase);
     private int _monitorsRenderGeneration;
     private MonitorHardwareCache? _monitorHardwareCache;
     private Task<MonitorHardwareCache>? _inFlightMonitorProbe;
@@ -492,8 +493,9 @@ public partial class MainWindow
             }
 
             int desiredSliderVal = (!isRawMode && cappedMax.HasValue) ? Math.Min(initialPct, cappedMax.Value) : initialPct;
-            int lastSentHw = ToHardwareValue(desiredSliderVal);
-            bool isSending = false;
+            if (!_brightnessQueues.TryGetValue(uidCopy, out var queue))
+                _brightnessQueues[uidCopy] = queue = new BrightnessQueue();
+            int confirmedSlider = desiredSliderVal;
             bool suppressSlider = false;
 
             void ToggleRawMode()
@@ -527,7 +529,7 @@ public partial class MainWindow
             // Register silent in-place sync callback so background refreshes update slider smoothly without jumping
             liveSliderUpdaters[uidCopy] = freshCtrl =>
             {
-                if (isSending || !freshCtrl.BrightnessSupported) return;
+                if (queue.Busy || !freshCtrl.BrightnessSupported) return;
                 int freshPct = MonitorControlService.MapHardwareToBrightnessPercent(freshCtrl.BrightnessCurrent, freshCtrl.BrightnessMin, freshCtrl.BrightnessMax);
                 int uiVal = (!isRawMode && cappedMax.HasValue)
                     ? Math.Min(freshPct, cappedMax.Value)
@@ -537,78 +539,74 @@ public partial class MainWindow
                 slider.Value = uiVal;
                 pctText.Text = $"{uiVal}%";
                 desiredSliderVal = uiVal;
-                lastSentHw = ToHardwareValue(uiVal);
+                confirmedSlider = uiVal;
                 suppressSlider = false;
             };
 
             async Task PumpBrightnessAsync()
             {
-                if (isSending) return;
-                isSending = true;
-                try
+                int requested = desiredSliderVal;
+                int targetHw = ToHardwareValue(requested);
+                void OnSent(bool ok)
                 {
-                    while (true)
+                    if (!ok)
                     {
-                        int targetHw = ToHardwareValue(desiredSliderVal);
-                        if (targetHw == lastSentHw) break;
-                        lastSentHw = targetHw;
-                        bool ok = await Task.Run(() => isWmi
-                            ? MonitorControlService.TrySetWmiBrightness(targetHw)
-                            : MonitorControlService.SetBrightness(gdiCopy, physCopy, targetHw, hwMin, hwMax));
-                        if (!ok)
-                        {
-                            ShowToast(L10n.F("toast.brightnessFail", monNameCopy));
-                            break;
-                        }
-                        // Keep cache in sync immediately so switching tabs remembers exact value
-                        if (_monitorHardwareCache != null && _monitorHardwareCache.Controls.TryGetValue(uidCopy, out var cachedInfo))
-                            cachedInfo.BrightnessCurrent = MonitorControlService.MapBrightnessPercentToHardware(desiredSliderVal, hwMin, hwMax);
-
-                        if (ToHardwareValue(desiredSliderVal) != lastSentHw)
-                            await Task.Delay(35);
+                        suppressSlider = true;
+                        slider.Value = desiredSliderVal = confirmedSlider;
+                        pctText.Text = $"{confirmedSlider}%";
+                        suppressSlider = false;
+                        ShowToast(L10n.F("toast.brightnessFail", monNameCopy));
+                        return;
                     }
+                    confirmedSlider = requested;
+                    if (_monitorHardwareCache?.Controls.TryGetValue(uidCopy, out var cached) == true)
+                        cached.BrightnessCurrent = MonitorControlService.MapBrightnessPercentToHardware(requested, hwMin, hwMax);
+                }
 
-                    if (isWmi || isRawMode || cappedMax.HasValue) return;
-
-                    int settledDdc = lastSentHw;
-                    int settledPct = MonitorControlService.MapHardwareToBrightnessPercent(settledDdc, hwMin, hwMax);
-                    int settledSlider = desiredSliderVal;
-                    await Task.Delay(500);
-                    if (desiredSliderVal != settledSlider) return;
-
-                    int? actual = await Task.Run(() => MonitorControlService.ReadBrightness(gdiCopy, physCopy));
-                    if (actual.HasValue && desiredSliderVal == settledSlider && gen == _monitorsRenderGeneration)
+                void OnMeasured(int actual)
+                {
+                    if (isRawMode || cappedMax.HasValue) return;
+                    int settledPct = MonitorControlService.MapHardwareToBrightnessPercent(targetHw, hwMin, hwMax);
+                    int actualPct = MonitorControlService.MapHardwareToBrightnessPercent(actual, hwMin, hwMax);
+                    if (settledPct >= 20 && actualPct <= settledPct - 3 && actualPct > 0)
                     {
-                        int actualPct = MonitorControlService.MapHardwareToBrightnessPercent(actual.Value, hwMin, hwMax);
-                        if (settledPct >= 20 && actualPct <= settledPct - 3 && actualPct > 0)
-                        {
-                            int detectedCap = Math.Clamp((int)Math.Round(actualPct * 100.0 / settledPct), actualPct, 99);
-                            cappedMax = detectedCap;
-                            _autoBrightnessCache[uidCopy] = (AutoBrightnessState.BrightnessOverridden, cappedMax);
-                            L10n.Settings.PersistedBrightnessCaps[uidCopy] = detectedCap;
-                            L10n.Save();
+                        int detectedCap = Math.Clamp((int)Math.Round(actualPct * 100.0 / settledPct), actualPct, 99);
+                        cappedMax = detectedCap;
+                        _autoBrightnessCache[uidCopy] = (AutoBrightnessState.BrightnessOverridden, cappedMax);
+                        L10n.Settings.PersistedBrightnessCaps[uidCopy] = detectedCap;
+                        L10n.Save();
 
-                            UpdateAutoDimPills(AutoBrightnessState.BrightnessOverridden, cappedMax, UnlockCap, ToggleRawMode);
-                            suppressSlider = true;
-                            int clampedUi = Math.Min(actualPct, detectedCap);
-                            slider.Value = clampedUi;
-                            pctText.Text = $"{clampedUi}%";
-                            desiredSliderVal = clampedUi;
-                            lastSentHw = settledDdc;
-                            if (_monitorHardwareCache != null && _monitorHardwareCache.Controls.TryGetValue(uidCopy, out var cachedInfo))
-                                cachedInfo.BrightnessCurrent = MonitorControlService.MapBrightnessPercentToHardware(clampedUi, hwMin, hwMax);
-                            suppressSlider = false;
-                        }
-                        else if (!passiveAlsOn)
-                        {
-                            _autoBrightnessCache.Remove(uidCopy);
-                            UpdateAutoDimPills(AutoBrightnessState.None, null);
-                        }
+                        UpdateAutoDimPills(AutoBrightnessState.BrightnessOverridden, cappedMax, UnlockCap, ToggleRawMode);
+                        suppressSlider = true;
+                        int clampedUi = Math.Min(actualPct, detectedCap);
+                        slider.Value = clampedUi;
+                        pctText.Text = $"{clampedUi}%";
+                        desiredSliderVal = clampedUi;
+                        confirmedSlider = clampedUi;
+                        if (_monitorHardwareCache != null && _monitorHardwareCache.Controls.TryGetValue(uidCopy, out var cachedInfo))
+                            cachedInfo.BrightnessCurrent = MonitorControlService.MapBrightnessPercentToHardware(clampedUi, hwMin, hwMax);
+                        suppressSlider = false;
+                    }
+                    else if (!passiveAlsOn)
+                    {
+                        _autoBrightnessCache.Remove(uidCopy);
+                        UpdateAutoDimPills(AutoBrightnessState.None, null);
                     }
                 }
-                finally
+
+                try
                 {
-                    isSending = false;
+                    await queue.SendAsync(() => Task.Run(() => isWmi
+                        ? MonitorControlService.TrySetWmiBrightness(targetHw)
+                        : MonitorControlService.SetBrightness(gdiCopy, physCopy, targetHw, hwMin, hwMax)),
+                        OnSent, isWmi || isRawMode || cappedMax.HasValue ? null :
+                            () => Task.Run(() => MonitorControlService.ReadBrightness(gdiCopy, physCopy)),
+                        OnMeasured, () => gen == _monitorsRenderGeneration);
+                }
+                catch (Exception ex)
+                {
+                    ProfileStore.Log($"[Brightness] {ex.Message}");
+                    if (gen == _monitorsRenderGeneration && desiredSliderVal == requested) OnSent(false);
                 }
             }
 
@@ -706,15 +704,16 @@ public partial class MainWindow
             string uidCopy = uidKey;
             bool suppressComboEvent = false;
 
-            combo.SelectionChanged += (_, _) =>
+            combo.SelectionChanged += async (_, _) =>
             {
                 if (suppressComboEvent) return;
                 if (combo.SelectedItem is not string chosen) return;
+                colorGrid.IsEnabled = false;
                 try
                 {
                     if (chosen == defaultOption)
                     {
-                        MonitorControlService.ResetColorProfile(gdiCopy, devKeyCopy);
+                        await Task.Run(() => MonitorControlService.ResetColorProfile(gdiCopy, devKeyCopy));
                         L10n.Settings.PreferredColorProfilesByUid.Remove(uidCopy);
                         L10n.Save();
                         if (_monitorHardwareCache != null && _monitorHardwareCache.Controls.TryGetValue(uidCopy, out var ci))
@@ -724,7 +723,7 @@ public partial class MainWindow
                     }
                     else
                     {
-                        string applied = MonitorControlService.ApplyColorProfile(gdiCopy, devKeyCopy, chosen);
+                        string applied = await Task.Run(() => MonitorControlService.ApplyColorProfile(gdiCopy, devKeyCopy, chosen));
                         L10n.Settings.PreferredColorProfilesByUid[uidCopy] = applied;
                         L10n.Save();
                         if (_monitorHardwareCache != null && _monitorHardwareCache.Controls.TryGetValue(uidCopy, out var ci))
@@ -737,6 +736,7 @@ public partial class MainWindow
                 {
                     AppDialog.Alert(this, L10n.T("dlg.errorTitle"), ex.Message, AppDialogKind.Error);
                 }
+                finally { colorGrid.IsEnabled = true; suppressComboEvent = false; }
             };
 
             Grid.SetColumn(combo, 1);
@@ -751,7 +751,7 @@ public partial class MainWindow
                 FontSize = 12,
                 Margin = new Thickness(0, 0, 6, 0)
             };
-            loadBtn.Click += (_, _) =>
+            loadBtn.Click += async (_, _) =>
             {
                 var ofd = new OpenFileDialog
                 {
@@ -760,14 +760,16 @@ public partial class MainWindow
                 };
                 if (ofd.ShowDialog() == true)
                 {
+                    colorGrid.IsEnabled = false;
                     try
                     {
-                        string applied = MonitorControlService.ApplyColorProfile(gdiCopy, devKeyCopy, ofd.FileName);
+                        string file = ofd.FileName;
+                        string applied = await Task.Run(() => MonitorControlService.ApplyColorProfile(gdiCopy, devKeyCopy, file));
                         L10n.Settings.PreferredColorProfilesByUid[uidCopy] = applied;
                         L10n.Save();
                         ProfileStore.Log($"[Color] Loaded & applied '{applied}' on {monNameCopy}");
                         suppressComboEvent = true;
-                        var freshInstalled = MonitorControlService.ListInstalledColorProfiles();
+                        var freshInstalled = await Task.Run(() => MonitorControlService.ListInstalledColorProfiles());
                         if (_monitorHardwareCache != null)
                         {
                             _monitorHardwareCache.Profiles.Clear();
@@ -788,6 +790,7 @@ public partial class MainWindow
                     {
                         AppDialog.Alert(this, L10n.T("dlg.errorTitle"), ex.Message, AppDialogKind.Error);
                     }
+                    finally { colorGrid.IsEnabled = true; suppressComboEvent = false; }
                 }
             };
             btnStack.Children.Add(loadBtn);
@@ -799,11 +802,12 @@ public partial class MainWindow
                 Padding = new Thickness(9, 5, 9, 5),
                 FontSize = 12
             };
-            resetBtn.Click += (_, _) =>
+            resetBtn.Click += async (_, _) =>
             {
+                colorGrid.IsEnabled = false;
                 try
                 {
-                    MonitorControlService.ResetColorProfile(gdiCopy, devKeyCopy);
+                    await Task.Run(() => MonitorControlService.ResetColorProfile(gdiCopy, devKeyCopy));
                     L10n.Settings.PreferredColorProfilesByUid.Remove(uidCopy);
                     L10n.Save();
                     if (_monitorHardwareCache != null && _monitorHardwareCache.Controls.TryGetValue(uidCopy, out var ci))
@@ -818,6 +822,7 @@ public partial class MainWindow
                 {
                     AppDialog.Alert(this, L10n.T("dlg.errorTitle"), ex.Message, AppDialogKind.Error);
                 }
+                finally { colorGrid.IsEnabled = true; suppressComboEvent = false; }
             };
             btnStack.Children.Add(resetBtn);
 

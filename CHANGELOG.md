@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-19
+
+### Added
+
+- Edit desktop wallpapers in layers. Load current wallpapers, reorder images, snap to monitor edges and preview a composition across screens.
+- Align displays with on-screen rulers. Press and hold for 0.1-tick adjustments.
+- Optionally reload monitor color profiles when DisplayDeck starts with Windows.
+
+### Fixed
+
+- Start the 15-second rollback timer as soon as Windows accepts a layout change. Handle timeouts, errors and exit requests during confirmation.
+- Avoid selecting a profile with a different refresh rate or an ambiguous match. Check display identity before restoring HDR.
+- Keep the last brightness adjustment during hardware readback. Report partial results for monitor settings and wallpapers.
+- Preserve wallpaper edits during a slow reload and avoid removing images still in use.
+- Detect conflicting imported shortcuts and ICC files with identical names but different contents. Offer a retry if settings cannot be saved.
+
 ## [1.1.2] - 2026-12-14
 
 ### Fixed
@@ -48,7 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   all saves are atomic.
 - Automatic fallback to `%APPDATA%\DisplayDeck` when the folder next to the executable isn't writable.
 
-[Unreleased]: https://github.com/lazybuttalented/DisplayDeck/compare/v1.1.2...HEAD
+[Unreleased]: https://github.com/lazybuttalented/DisplayDeck/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/lazybuttalented/DisplayDeck/releases/tag/v1.2.0
 [1.1.2]: https://github.com/lazybuttalented/DisplayDeck/releases/tag/v1.1.2
 [1.1.1]: https://github.com/lazybuttalented/DisplayDeck/releases/tag/v1.1.1
 [1.1.0]: https://github.com/lazybuttalented/DisplayDeck/tree/v1.1.0

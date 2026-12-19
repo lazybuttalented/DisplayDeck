@@ -32,6 +32,7 @@ public partial class DisplayAlignDialog : Window
     private bool _suppressUiEvents;
     private bool _hasAppliedChanges;
     private bool _isClosing;
+    private bool _applying;
     private Popup? _monitorMenuPopup;
 
     public bool DidApplyAnyChange => _hasAppliedChanges;
@@ -65,6 +66,7 @@ public partial class DisplayAlignDialog : Window
                 SyncRulerOverlays(show: true);
         };
 
+        Closing += (_, e) => e.Cancel = _applying;
         Closed += (_, _) => CloseAllRulerOverlays();
 
         PreviewKeyDown += (_, e) =>
@@ -679,36 +681,39 @@ public partial class DisplayAlignDialog : Window
 
     private void Apply_Click(object sender, RoutedEventArgs e)
     {
-        if (_targetMonitor == null || !_previewTargetPos.HasValue) return;
-        try
-        {
-            var pos = _previewTargetPos.Value;
-            string tgtName = $"{_targetMonitor.Index} · {_targetMonitor.FriendlyName}";
-            DisplayAlignService.ApplyMonitorPosition(_targetMonitor, pos.Left, pos.Top);
-            _hasAppliedChanges = true;
-            ProfileStore.Log($"[Align] Moved {tgtName} to ({pos.Left}, {pos.Top})");
-            ReloadMonitors(preserveSelection: true);
-            PreviewDeltaText.Text = L10n.F("align.appliedToast", tgtName);
-        }
-        catch (Exception ex)
-        {
-            AppDialog.Alert(this, L10n.T("dlg.errorTitle"), L10n.F("align.applyError", ex.Message), AppDialogKind.Error);
-        }
+        if (_targetMonitor != null && _previewTargetPos is { } pos)
+            ChangePosition(_targetMonitor, pos.Left, pos.Top);
     }
 
     private void Reset_Click(object sender, RoutedEventArgs e)
     {
-        if (_originalPaths.Count == 0) return;
+        if (_originalPaths.Count > 0) ChangePosition(null, 0, 0);
+    }
+
+    private async void ChangePosition(WallpaperMonitorInfo? target, int left, int top)
+    {
+        if (_applying || _isClosing) return;
+        _applying = true;
+        IsEnabled = false;
+        var preview = _monitors.ToArray();
         try
         {
-            DisplayEngine.ApplyLayout(_originalPaths);
+            await System.Threading.Tasks.Task.Run(() =>
+                DisplayAlignService.ApplyChecked(preview, _originalPaths, target, left, top));
             _hasAppliedChanges = true;
-            ReloadMonitors(preserveSelection: true);
-            PreviewDeltaText.Text = L10n.T("align.resetToast");
+            PreviewDeltaText.Text = target == null ? L10n.T("align.resetToast") :
+                L10n.F("align.appliedToast", $"{target.Index} · {target.FriendlyName}");
         }
         catch (Exception ex)
         {
+            if (ex is DisplayEngine.PartialDisplayException) _hasAppliedChanges = true;
             AppDialog.Alert(this, L10n.T("dlg.errorTitle"), L10n.F("align.applyError", ex.Message), AppDialogKind.Error);
+        }
+        finally
+        {
+            IsEnabled = true;
+            _applying = false;
+            ReloadMonitors(preserveSelection: true);
         }
     }
 

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -19,6 +20,13 @@ public partial class WallpaperDialog : Window
     private const double StagePadding = 38.0;
     private const double HandleSize = 10.0;
     private const double SnapThresholdCanvasPx = 8.0;
+
+    private enum AddImageMode
+    {
+        Smart,
+        ReplaceMonitor,
+        NewLayer
+    }
 
     private readonly List<WallpaperMonitorInfo> _monitors;
     private readonly List<WallpaperLayer> _layers = new();
@@ -42,26 +50,35 @@ public partial class WallpaperDialog : Window
 
     private Popup? _monitorContextPopup;
     private bool _suppressLiveCheck;
+    private bool _suppressCrossCheck;
     private bool _isClosing;
+    private bool _applying;
+    private bool _isLoadingCurrent;
+    private int _loadGeneration;
 
     public int AppliedMonitorCount { get; private set; }
 
-    public WallpaperDialog()
+    public WallpaperDialog() : this(autoLoadCurrent: true) { }
+
+    internal WallpaperDialog(bool autoLoadCurrent, List<WallpaperMonitorInfo>? customMonitors = null)
     {
         InitializeComponent();
 
-        _monitors = WallpaperService.GetActiveMonitors();
+        _monitors = customMonitors ?? WallpaperService.GetActiveMonitors();
         _selectedMonitor = _monitors.FirstOrDefault(m => m.IsPrimary) ?? _monitors.FirstOrDefault();
         ComputeDesktopBounds();
 
         TitleText.Text = L10n.T("wp.title");
         SubtitleText.Text = L10n.T("wp.sub");
         UploadBtn.Content = L10n.T("wp.upload");
+        AddLayerBtn.Content = L10n.T("wp.addLayer");
         FitCoverBtn.Content = L10n.T("wp.fitCover");
         FitContainBtn.Content = L10n.T("wp.fitContain");
-        ClearMonBtn.Content = L10n.T("wp.clearMon");
+        LayersOrderHintText.Text = L10n.T("wp.layersOrderHint");
+        CrossScreenCheckText.Text = L10n.T("wp.crossScreenCheck");
         SnapCheckText.Text = L10n.T("wp.snapCheck");
         LivePreviewCheckText.Text = L10n.T("wp.livePreviewCheck");
+        ReloadCurrentBtn.Content = L10n.T("wp.reloadCurrent");
         ClearAllBtn.Content = L10n.T("wp.clearAll");
         CloseBtn.Content = L10n.T("wp.close");
         ApplyBtn.Content = L10n.T("wp.apply");
@@ -72,28 +89,140 @@ public partial class WallpaperDialog : Window
         {
             AnimationHelper.AnimateDialogOpen(DialogCard, DialogScale);
             RedrawStage();
+            if (autoLoadCurrent)
+                _ = LoadCurrentWallpapersAsync(onlyIfEmpty: true);
         };
 
         StageCanvas.MouseLeftButtonDown += (_, e) =>
         {
             CloseMonitorContextMenu();
-            if (_selectedLayer != null && _selectedLayer.Bounds.Contains(CanvasToDesk(e.GetPosition(StageCanvas))))
+            var canvasPt = e.GetPosition(StageCanvas);
+            var deskPt = CanvasToDesk(canvasPt);
+            var hitLayer = HitTestTopLayerAt(deskPt, mon: null);
+            if (hitLayer != null)
             {
-                StartMoveDrag(e.GetPosition(StageCanvas));
+                SelectLayer(hitLayer, syncMonitor: false);
+                StartMoveDrag(canvasPt);
                 e.Handled = true;
             }
         };
 
-        Closed += (_, _) => CloseAllLiveOverlays();
-
-        PreviewKeyDown += (_, e) =>
+        Closing += (_, e) => e.Cancel = _applying;
+        Closed += (_, _) =>
         {
-            if (e.Key == Key.Escape)
-            {
-                e.Handled = true;
-                CloseWithAnimation(false);
-            }
+            _isClosing = true;
+            _loadGeneration++;
+            CloseAllLiveOverlays();
+            _layers.Clear();
+            _selectedLayer = null;
+            StageCanvas.Children.Clear();
+            LayersListPanel.Children.Clear();
         };
+
+        PreviewKeyDown += OnDialogPreviewKeyDown;
+    }
+
+    private void OnDialogPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            CloseWithAnimation(false);
+            return;
+        }
+
+        if (_selectedLayer == null) return;
+
+        if (e.Key == Key.Delete)
+        {
+            RemoveLayer(_selectedLayer);
+            e.Handled = true;
+            return;
+        }
+
+        double step = (Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? 24.0 : 4.0;
+        double dx = 0, dy = 0;
+        if (e.Key == Key.Left) dx = -step;
+        else if (e.Key == Key.Right) dx = step;
+        else if (e.Key == Key.Up) dy = -step;
+        else if (e.Key == Key.Down) dy = step;
+        else return;
+
+        CancelReload();
+        _selectedLayer.X += dx;
+        _selectedLayer.Y += dy;
+        _selectedLayer.IsSystemCurrent = false;
+        ComputeDesktopBounds();
+        UpdateInspectorState(rebuildLayers: true);
+        RedrawStage();
+        SyncAllLiveOverlays();
+        e.Handled = true;
+    }
+
+    private void CancelReload()
+    {
+        if (!_isLoadingCurrent) return;
+        _loadGeneration++;
+        _isLoadingCurrent = false;
+        ReloadCurrentBtn.IsEnabled = true;
+        UpdateInspectorState();
+    }
+
+    internal async Task LoadCurrentWallpapersAsync(bool onlyIfEmpty,
+        Func<Task<List<WallpaperLayer>>>? load = null)
+    {
+        if (_monitors.Count == 0) return;
+
+        int gen = ++_loadGeneration;
+        _isLoadingCurrent = true;
+        ReloadCurrentBtn.IsEnabled = false;
+        UpdateInspectorState();
+        RedrawStage();
+
+        List<WallpaperLayer> loaded;
+        try
+        {
+            var monitorsSnapshot = _monitors.ToList();
+            loaded = await (load?.Invoke() ??
+                Task.Run(() => WallpaperService.LoadCurrentWallpaperLayers(monitorsSnapshot, strict: !onlyIfEmpty)));
+        }
+        catch (Exception ex)
+        {
+            ProfileStore.Log($"[WallpaperDialog auto-load] {ex.Message}");
+            loaded = new List<WallpaperLayer>();
+        }
+
+        if (_isClosing || gen != _loadGeneration) return;
+
+        _isLoadingCurrent = false;
+        ReloadCurrentBtn.IsEnabled = true;
+
+        if ((onlyIfEmpty && _layers.Count > 0) || loaded.Count == 0)
+        {
+            if (!onlyIfEmpty) AppDialog.Alert(this, L10n.T("dlg.errorTitle"),
+                L10n.IsEnglish ? "Could not read current wallpapers. Edits retained." : "未能读取当前壁纸，已保留编辑内容。", AppDialogKind.Warning);
+            UpdateInspectorState();
+            return;
+        }
+
+        _layers.Clear();
+        _layers.AddRange(loaded);
+        _selectedLayer = FindTopLayerForMonitor(_selectedMonitor) ?? _layers.LastOrDefault();
+
+        ComputeDesktopBounds();
+        UpdateInspectorState();
+        RedrawStage();
+        SyncAllLiveOverlays();
+    }
+
+    internal void LoadTestLayers(IEnumerable<WallpaperLayer> layers, WallpaperLayer? selected = null)
+    {
+        _layers.Clear();
+        _layers.AddRange(layers);
+        _selectedLayer = selected ?? _layers.LastOrDefault();
+        ComputeDesktopBounds();
+        UpdateInspectorState();
+        RedrawStage();
     }
 
     private void ComputeDesktopBounds(bool includeLayers = true)
@@ -132,8 +261,8 @@ public partial class WallpaperDialog : Window
 
     private void UpdateStageProjection()
     {
-        double w = StageCanvas.ActualWidth > 40 ? StageCanvas.ActualWidth : 600;
-        double h = StageCanvas.ActualHeight > 40 ? StageCanvas.ActualHeight : 420;
+        double w = StageCanvas.ActualWidth > 40 ? StageCanvas.ActualWidth : 660;
+        double h = StageCanvas.ActualHeight > 40 ? StageCanvas.ActualHeight : 460;
         double availW = Math.Max(60, w - StagePadding * 2);
         double availH = Math.Max(60, h - StagePadding * 2);
 
@@ -162,31 +291,93 @@ public partial class WallpaperDialog : Window
         return _monitors.FirstOrDefault(m => m.Bounds.Contains(deskPt));
     }
 
-    private WallpaperLayer? FindLayerForMonitor(WallpaperMonitorInfo? mon)
+    private WallpaperLayer? HitTestTopLayerAt(Point deskPt, WallpaperMonitorInfo? mon)
     {
-        if (mon == null) return null;
-        return _layers.LastOrDefault(l => string.Equals(l.OwnerGdiName, mon.GdiName, StringComparison.OrdinalIgnoreCase))
-            ?? _layers.LastOrDefault(l => l.Bounds.IntersectsWith(mon.Bounds));
+        if (mon != null)
+        {
+            for (int i = _layers.Count - 1; i >= 0; i--)
+            {
+                var l = _layers[i];
+                if (WallpaperService.LayerAppliesToMonitor(l, mon) && l.Bounds.Contains(deskPt))
+                    return l;
+            }
+            return null;
+        }
+
+        // Outside monitor frames: prefer currently selected layer's overflow ghost first, then topmost layer ghost
+        if (_selectedLayer != null && _selectedLayer.Bounds.Contains(deskPt))
+            return _selectedLayer;
+
+        for (int i = _layers.Count - 1; i >= 0; i--)
+        {
+            if (_layers[i].Bounds.Contains(deskPt))
+                return _layers[i];
+        }
+        return null;
     }
 
-    private void LoadImageOntoMonitor(string filePath, WallpaperMonitorInfo targetMonitor)
+    private WallpaperLayer? FindTopLayerForMonitor(WallpaperMonitorInfo? mon)
+    {
+        if (mon == null) return null;
+        for (int i = _layers.Count - 1; i >= 0; i--)
+        {
+            if (WallpaperService.LayerAppliesToMonitor(_layers[i], mon))
+                return _layers[i];
+        }
+        return null;
+    }
+
+    private WallpaperMonitorInfo? FindOwnerMonitor(WallpaperLayer layer)
+    {
+        if (string.IsNullOrEmpty(layer.OwnerGdiName)) return null;
+        return _monitors.FirstOrDefault(m => string.Equals(m.GdiName, layer.OwnerGdiName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void SelectLayer(WallpaperLayer? layer, bool syncMonitor = true)
+    {
+        _selectedLayer = layer;
+        if (syncMonitor && layer != null)
+        {
+            var owner = FindOwnerMonitor(layer) ?? WallpaperService.GetCoveredMonitors(layer, _monitors).FirstOrDefault();
+            if (owner != null) _selectedMonitor = owner;
+        }
+        UpdateInspectorState();
+        RedrawStage();
+    }
+
+    private async Task LoadImageOntoMonitor(string filePath, WallpaperMonitorInfo targetMonitor, AddImageMode mode)
     {
         try
         {
-            var bmp = WallpaperService.LoadImageFrozen(filePath);
+            CancelReload();
+            IsEnabled = false;
+            if (_isClosing) return;
+            var bmp = await Task.Run(() => WallpaperService.LoadImageFrozen(filePath));
+            if (_isClosing) return;
             var fitRect = WallpaperService.ComputeAutoFitRect(targetMonitor.Bounds, bmp.PixelWidth, bmp.PixelHeight, cover: true);
 
-            // Replace existing layer owned by this monitor (if any) so repeated uploads stay clean
-            var existing = _layers.FirstOrDefault(l => string.Equals(l.OwnerGdiName, targetMonitor.GdiName, StringComparison.OrdinalIgnoreCase));
-            if (existing != null)
+            WallpaperLayer? toReplace = mode switch
             {
-                existing.ImagePath = filePath;
-                existing.Image = bmp;
-                existing.X = fitRect.X;
-                existing.Y = fitRect.Y;
-                existing.Width = fitRect.Width;
-                existing.Height = fitRect.Height;
-                _selectedLayer = existing;
+                AddImageMode.Smart => _layers.LastOrDefault(l =>
+                    l.IsSystemCurrent &&
+                    !l.AllowCrossScreen &&
+                    string.Equals(l.OwnerGdiName, targetMonitor.GdiName, StringComparison.OrdinalIgnoreCase)),
+                AddImageMode.ReplaceMonitor => _layers.LastOrDefault(l =>
+                    string.Equals(l.OwnerGdiName, targetMonitor.GdiName, StringComparison.OrdinalIgnoreCase)),
+                _ => null
+            };
+
+            if (toReplace != null)
+            {
+                toReplace.ImagePath = filePath;
+                toReplace.Image = bmp;
+                toReplace.OwnerGdiName = targetMonitor.GdiName;
+                toReplace.IsSystemCurrent = false;
+                toReplace.X = fitRect.X;
+                toReplace.Y = fitRect.Y;
+                toReplace.Width = fitRect.Width;
+                toReplace.Height = fitRect.Height;
+                _selectedLayer = toReplace;
             }
             else
             {
@@ -195,6 +386,8 @@ public partial class WallpaperDialog : Window
                     ImagePath = filePath,
                     Image = bmp,
                     OwnerGdiName = targetMonitor.GdiName,
+                    AllowCrossScreen = false,
+                    IsSystemCurrent = false,
                     X = fitRect.X,
                     Y = fitRect.Y,
                     Width = fitRect.Width,
@@ -214,46 +407,99 @@ public partial class WallpaperDialog : Window
         {
             AppDialog.Alert(this, L10n.T("dlg.errorTitle"), L10n.F("wp.invalidImage", ex.Message), AppDialogKind.Error);
         }
+        finally { IsEnabled = true; }
     }
 
-    private void BrowseImageForMonitor(WallpaperMonitorInfo targetMonitor)
+    private async void BrowseImageForMonitor(WallpaperMonitorInfo targetMonitor, AddImageMode mode)
     {
         var ofd = new OpenFileDialog
         {
             Title = L10n.T("wp.browseTitle"),
-            Filter = "Images (*.png;*.jpg;*.jpeg;*.bmp;*.webp)|*.png;*.jpg;*.jpeg;*.bmp;*.webp|All Files (*.*)|*.*"
+            Filter = "Images (*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.tif;*.tiff)|*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.tif;*.tiff|All Files (*.*)|*.*",
+            Multiselect = true
         };
-        if (ofd.ShowDialog(this) == true)
-            LoadImageOntoMonitor(ofd.FileName, targetMonitor);
+        if (ofd.ShowDialog(this) == true && ofd.FileNames.Length > 0)
+        {
+            for (int i = 0; i < ofd.FileNames.Length; i++)
+            {
+                var effectiveMode = i == 0 ? mode : AddImageMode.NewLayer;
+                await LoadImageOntoMonitor(ofd.FileNames[i], targetMonitor, effectiveMode);
+            }
+        }
     }
 
     private void FitSelectedLayer(bool cover)
     {
-        if (_selectedLayer == null || _selectedMonitor == null) return;
-        var rect = WallpaperService.ComputeAutoFitRect(_selectedMonitor.Bounds, _selectedLayer.Image.PixelWidth, _selectedLayer.Image.PixelHeight, cover);
+        if (_selectedLayer == null) return;
+        var targetMon = _selectedMonitor ?? FindOwnerMonitor(_selectedLayer) ?? _monitors.FirstOrDefault();
+        if (targetMon == null) return;
+
+        var rect = WallpaperService.ComputeAutoFitRect(targetMon.Bounds, _selectedLayer.Image.PixelWidth, _selectedLayer.Image.PixelHeight, cover);
+        CancelReload();
         _selectedLayer.X = rect.X;
         _selectedLayer.Y = rect.Y;
         _selectedLayer.Width = rect.Width;
         _selectedLayer.Height = rect.Height;
-        ComputeDesktopBounds();
-        RedrawStage();
-        SyncAllLiveOverlays();
-    }
-
-    private void ClearMonitorLayer(WallpaperMonitorInfo? mon)
-    {
-        if (mon == null) return;
-        var layer = FindLayerForMonitor(mon);
-        if (layer == null) return;
-        _layers.Remove(layer);
-        if (_selectedLayer == layer) _selectedLayer = _layers.LastOrDefault();
+        _selectedLayer.IsSystemCurrent = false;
         ComputeDesktopBounds();
         UpdateInspectorState();
         RedrawStage();
         SyncAllLiveOverlays();
     }
 
-    private void UpdateInspectorState()
+    private void SetLayerCrossScreen(WallpaperLayer layer, bool allowCrossScreen)
+    {
+        if (layer.AllowCrossScreen == allowCrossScreen) return;
+        CancelReload();
+        layer.AllowCrossScreen = allowCrossScreen;
+        layer.IsSystemCurrent = false;
+        if (!allowCrossScreen && string.IsNullOrEmpty(layer.OwnerGdiName))
+        {
+            var fallbackMon = _selectedMonitor ?? _monitors.FirstOrDefault(m => layer.Bounds.IntersectsWith(m.Bounds)) ?? _monitors.FirstOrDefault();
+            layer.OwnerGdiName = fallbackMon?.GdiName;
+        }
+        ComputeDesktopBounds();
+        UpdateInspectorState();
+        RedrawStage();
+        SyncAllLiveOverlays();
+    }
+
+    private void MoveLayerOrder(WallpaperLayer layer, int delta)
+    {
+        if (!WallpaperService.MoveLayerOrder(_layers, layer, delta)) return;
+        CancelReload();
+        _selectedLayer = layer;
+        UpdateInspectorState();
+        RedrawStage();
+        SyncAllLiveOverlays();
+    }
+
+    private void MoveLayerToEdge(WallpaperLayer layer, bool toTop)
+    {
+        if (!WallpaperService.MoveLayerToEdge(_layers, layer, toTop)) return;
+        CancelReload();
+        _selectedLayer = layer;
+        UpdateInspectorState();
+        RedrawStage();
+        SyncAllLiveOverlays();
+    }
+
+    private void RemoveLayer(WallpaperLayer? layer)
+    {
+        if (layer == null) return;
+        int idx = _layers.IndexOf(layer);
+        if (idx < 0) return;
+        CancelReload();
+        _layers.RemoveAt(idx);
+        if (ReferenceEquals(_selectedLayer, layer))
+            _selectedLayer = _layers.Count > 0 ? _layers[Math.Min(idx, _layers.Count - 1)] : null;
+        ComputeDesktopBounds();
+        UpdateInspectorState();
+        RedrawStage();
+        SyncAllLiveOverlays();
+    }
+
+    private void UpdateInspectorState(bool rebuildLayers = true)
     {
         if (_selectedMonitor != null)
         {
@@ -278,22 +524,298 @@ public partial class WallpaperDialog : Window
         bool hasLayer = _selectedLayer != null;
         FitCoverBtn.IsEnabled = hasLayer;
         FitContainBtn.IsEnabled = hasLayer;
-        ClearMonBtn.IsEnabled = _selectedMonitor != null && FindLayerForMonitor(_selectedMonitor) != null;
         ClearAllBtn.IsEnabled = _layers.Count > 0;
         ApplyBtn.IsEnabled = _layers.Count > 0;
 
+        _suppressCrossCheck = true;
+        CrossScreenCheckBox.IsEnabled = hasLayer;
+        CrossScreenCheckBox.IsChecked = _selectedLayer?.AllowCrossScreen == true;
+        _suppressCrossCheck = false;
+
+        LayersHeaderText.Text = L10n.F("wp.layersHeader", _layers.Count);
+
+        if (rebuildLayers)
+            RebuildLayerList();
+
         if (_selectedLayer != null)
         {
-            string fileName = System.IO.Path.GetFileName(_selectedLayer.ImagePath);
-            double zoomPct = _selectedMonitor != null && _selectedMonitor.Width > 0
-                ? (_selectedLayer.Width / _selectedMonitor.Width) * 100.0
+            string label = GetLayerDisplayTitle(_selectedLayer);
+            var refMon = _selectedMonitor ?? FindOwnerMonitor(_selectedLayer) ?? _monitors.FirstOrDefault();
+            double zoomPct = refMon != null && refMon.Width > 0
+                ? (_selectedLayer.Width / refMon.Width) * 100.0
                 : 100.0;
-            StatusHintText.Text = $"{fileName}\n{_selectedLayer.Image.PixelWidth}×{_selectedLayer.Image.PixelHeight} px · {zoomPct:0}%";
+            string scopeTag = GetLayerScopeBadge(_selectedLayer, out _);
+            StatusHintText.Text = $"{label}\n{_selectedLayer.Image.PixelWidth}×{_selectedLayer.Image.PixelHeight} px · {zoomPct:0}% · {scopeTag}";
         }
         else
         {
             StatusHintText.Text = L10n.T("wp.noImageHint");
         }
+    }
+
+    private string GetLayerDisplayTitle(WallpaperLayer layer)
+    {
+        if (layer.IsSystemCurrent)
+        {
+            var owner = FindOwnerMonitor(layer);
+            return owner != null
+                ? L10n.F("wp.currentTag", owner.Index)
+                : L10n.T("wp.currentSpanTag");
+        }
+        string name = System.IO.Path.GetFileName(layer.ImagePath);
+        return string.IsNullOrWhiteSpace(name) ? "Image" : name;
+    }
+
+    private string GetLayerScopeBadge(WallpaperLayer layer, out bool isMultiSpan)
+    {
+        var covered = WallpaperService.GetCoveredMonitors(layer, _monitors);
+        if (layer.AllowCrossScreen)
+        {
+            isMultiSpan = covered.Count > 1;
+            if (covered.Count > 0)
+            {
+                string nums = string.Join("+", covered.Select(m => m.Index));
+                return L10n.F("wp.spanScreensTag", nums);
+            }
+            return L10n.T("wp.spanUnusedTag");
+        }
+
+        isMultiSpan = false;
+        var owner = FindOwnerMonitor(layer) ?? covered.FirstOrDefault();
+        return owner != null ? L10n.F("wp.screenTag", owner.Index) : L10n.T("wp.spanUnusedTag");
+    }
+
+    // ==================== LAYER STACK PANEL (TOP COVERS BOTTOM) ====================
+    private void RebuildLayerList()
+    {
+        LayersListPanel.Children.Clear();
+
+        if (_isLoadingCurrent && _layers.Count == 0)
+        {
+            LayersListPanel.Children.Add(new TextBlock
+            {
+                Text = L10n.T("wp.loadingCurrent"),
+                FontSize = 11.5,
+                Foreground = (Brush)FindResource("TextMutedBrush"),
+                TextAlignment = TextAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(8, 22, 8, 22)
+            });
+            return;
+        }
+
+        if (_layers.Count == 0)
+        {
+            LayersListPanel.Children.Add(new TextBlock
+            {
+                Text = L10n.T("wp.layersEmpty"),
+                FontSize = 11.5,
+                Foreground = (Brush)FindResource("TextMutedBrush"),
+                TextAlignment = TextAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(8, 22, 8, 22)
+            });
+            return;
+        }
+
+        // Render top-most layer first (index _layers.Count - 1 down to 0) so list order matches visual stacking
+        for (int i = _layers.Count - 1; i >= 0; i--)
+        {
+            var layer = _layers[i];
+            bool isSelected = ReferenceEquals(layer, _selectedLayer);
+            bool canMoveUp = i < _layers.Count - 1;
+            bool canMoveDown = i > 0;
+
+            var rowCard = new Border
+            {
+                CornerRadius = new CornerRadius(7),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(6, 5, 5, 5),
+                Margin = new Thickness(0, 0, 0, i == 0 ? 0 : 4),
+                Cursor = Cursors.Hand
+            };
+            if (isSelected)
+            {
+                rowCard.SetResourceReference(Border.BackgroundProperty, "BrandSoftBrush");
+                rowCard.SetResourceReference(Border.BorderBrushProperty, "BrandBrush");
+            }
+            else
+            {
+                rowCard.SetResourceReference(Border.BackgroundProperty, "ElevatedBrush");
+                rowCard.SetResourceReference(Border.BorderBrushProperty, "DividerBrush");
+            }
+
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); // Thumbnail
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }); // Info
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); // Action icons
+
+            // Thumbnail preview
+            var thumbHost = new Border
+            {
+                Width = 34,
+                Height = 24,
+                CornerRadius = new CornerRadius(4),
+                Background = ThemeService.FrozenBrush("#111622"),
+                ClipToBounds = true,
+                Margin = new Thickness(0, 0, 7, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var thumbClip = new RectangleGeometry(new Rect(0, 0, 34, 24), 4, 4);
+            thumbClip.Freeze();
+            thumbHost.Clip = thumbClip;
+            var thumbImg = new Image
+            {
+                Source = layer.Image,
+                Stretch = Stretch.UniformToFill,
+                IsHitTestVisible = false
+            };
+            RenderOptions.SetBitmapScalingMode(thumbImg, BitmapScalingMode.Fant);
+            thumbHost.Child = thumbImg;
+            Grid.SetColumn(thumbHost, 0);
+            grid.Children.Add(thumbHost);
+
+            // Title + scope badge
+            var infoStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) };
+            var titleTb = new TextBlock
+            {
+                Text = GetLayerDisplayTitle(layer),
+                FontSize = 11.2,
+                FontWeight = isSelected ? FontWeights.SemiBold : FontWeights.Medium,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                ToolTip = string.IsNullOrWhiteSpace(layer.ImagePath) ? null : System.IO.Path.GetFileName(layer.ImagePath)
+            };
+            titleTb.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimaryBrush");
+            infoStack.Children.Add(titleTb);
+
+            string scopeText = GetLayerScopeBadge(layer, out bool isMultiSpan);
+            var subTb = new TextBlock
+            {
+                Text = scopeText,
+                FontSize = 9.8,
+                FontWeight = layer.AllowCrossScreen ? FontWeights.SemiBold : FontWeights.Normal,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(0, 1, 0, 0)
+            };
+            if (isMultiSpan)
+                subTb.Foreground = ThemeService.FrozenBrush(ThemeService.IsDarkActive ? "#34D399" : "#059669");
+            else if (layer.AllowCrossScreen)
+                subTb.SetResourceReference(TextBlock.ForegroundProperty, "BrandBrush");
+            else
+                subTb.SetResourceReference(TextBlock.ForegroundProperty, "TextMutedBrush");
+            infoStack.Children.Add(subTb);
+            Grid.SetColumn(infoStack, 1);
+            grid.Children.Add(infoStack);
+
+            // Compact vector actions: [Cross-Screen] [Up] [Down] [Delete]
+            var actions = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            // Cross-screen icon button (two bridged screen frames)
+            var spanBtn = CreateLayerIconButton(
+                "M 1,3.2 A 1,1 0 0 1 2,2.2 H 5.8 A 1,1 0 0 1 6.8,3.2 V 7.8 A 1,1 0 0 1 5.8,8.8 H 2 A 1,1 0 0 1 1,7.8 Z M 7.2,3.2 A 1,1 0 0 1 8.2,2.2 H 12 A 1,1 0 0 1 13,3.2 V 7.8 A 1,1 0 0 1 12,8.8 H 8.2 A 1,1 0 0 1 7.2,7.8 Z M 5.2,5.5 H 8.8",
+                L10n.T("wp.crossScreenTip"),
+                isActive: layer.AllowCrossScreen,
+                enabled: true,
+                danger: false,
+                () => SetLayerCrossScreen(layer, !layer.AllowCrossScreen));
+            actions.Children.Add(spanBtn);
+
+            // Move Up (bring forward)
+            var upBtn = CreateLayerIconButton(
+                "M 2.5,7.8 L 6.5,3.5 L 10.5,7.8",
+                L10n.T("wp.moveUpTip"),
+                isActive: false,
+                enabled: canMoveUp,
+                danger: false,
+                () => MoveLayerOrder(layer, +1));
+            actions.Children.Add(upBtn);
+
+            // Move Down (send backward)
+            var downBtn = CreateLayerIconButton(
+                "M 2.5,3.8 L 6.5,8.1 L 10.5,3.8",
+                L10n.T("wp.moveDownTip"),
+                isActive: false,
+                enabled: canMoveDown,
+                danger: false,
+                () => MoveLayerOrder(layer, -1));
+            actions.Children.Add(downBtn);
+
+            // Delete layer
+            var delBtn = CreateLayerIconButton(
+                "M 3,3 L 9.5,9.5 M 9.5,3 L 3,9.5",
+                L10n.T("wp.deleteLayerTip"),
+                isActive: false,
+                enabled: true,
+                danger: true,
+                () => RemoveLayer(layer));
+            actions.Children.Add(delBtn);
+
+            Grid.SetColumn(actions, 2);
+            grid.Children.Add(actions);
+
+            rowCard.Child = grid;
+            rowCard.MouseLeftButtonDown += (_, ev) =>
+            {
+                CloseMonitorContextMenu();
+                SelectLayer(layer, syncMonitor: true);
+                ev.Handled = true;
+            };
+
+            LayersListPanel.Children.Add(rowCard);
+        }
+    }
+
+    private Button CreateLayerIconButton(string pathData, string tooltip, bool isActive, bool enabled, bool danger, Action onClick)
+    {
+        var strokeBrush = !enabled
+            ? (Brush)FindResource("TextMutedBrush")
+            : isActive
+                ? (Brush)FindResource("BrandBrush")
+                : danger
+                    ? ThemeService.FrozenBrush(ThemeService.IsDarkActive ? "#F87171" : "#DC2626")
+                    : (Brush)FindResource("TextSecondaryBrush");
+
+        var icon = new Path
+        {
+            Data = Geometry.Parse(pathData),
+            Stroke = strokeBrush,
+            StrokeThickness = 1.4,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+            StrokeLineJoin = PenLineJoin.Round,
+            Width = 11.5,
+            Height = 11.5,
+            Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var btn = new Button
+        {
+            Style = (Style)FindResource("WinCtrlBtn"),
+            Width = 21,
+            Height = 21,
+            Margin = new Thickness(1, 0, 0, 0),
+            IsEnabled = enabled,
+            Opacity = enabled ? 1.0 : 0.34,
+            ToolTip = tooltip,
+            Content = icon
+        };
+        if (isActive)
+            btn.SetResourceReference(Button.BackgroundProperty, "BrandSoftBrush");
+
+        btn.PreviewMouseLeftButtonDown += (_, ev) => ev.Handled = false;
+        btn.Click += (_, ev) =>
+        {
+            ev.Handled = true;
+            CloseMonitorContextMenu();
+            onClick();
+        };
+        return btn;
     }
 
     // ==================== LIVE TARGET MONITOR PREVIEW OVERLAY ====================
@@ -308,7 +830,6 @@ public partial class WallpaperDialog : Window
                 overlay.Show();
             }
             overlay.SyncLayers(_layers);
-            // Keep dialog comfortably on top of the preview overlay
             Activate();
         }
         else
@@ -319,7 +840,7 @@ public partial class WallpaperDialog : Window
             }
         }
 
-        UpdateInspectorState();
+        UpdateInspectorState(rebuildLayers: false);
         RedrawStage();
     }
 
@@ -338,7 +859,7 @@ public partial class WallpaperDialog : Window
         _liveOverlays.Clear();
     }
 
-    // ==================== STAGE RENDERING (PROPORTIONAL MONITORS + CROP OVERFLOW + HANDLES + GUIDES) ====================
+    // ==================== STAGE RENDERING (PROPORTIONAL MONITORS + CROSS-SCREEN + Z-ORDER + HANDLES + GUIDES) ====================
     private void RedrawStage()
     {
         UpdateStageProjection();
@@ -346,7 +867,7 @@ public partial class WallpaperDialog : Window
 
         if (_monitors.Count == 0) return;
 
-        // 1. Background dim overflow rendering of all image layers (so cropped edges remain visible & easy to position)
+        // 1. Background dim overflow rendering of all image layers (in Z-order so cropped edges remain visible & easy to grab)
         foreach (var layer in _layers)
         {
             var r = DeskToCanvas(layer.Bounds);
@@ -356,7 +877,7 @@ public partial class WallpaperDialog : Window
                 Width = Math.Max(1, r.Width),
                 Height = Math.Max(1, r.Height),
                 Stretch = Stretch.Fill,
-                Opacity = ReferenceEquals(layer, _selectedLayer) ? 0.34 : 0.16,
+                Opacity = ReferenceEquals(layer, _selectedLayer) ? 0.34 : 0.14,
                 IsHitTestVisible = false
             };
             RenderOptions.SetBitmapScalingMode(ghost, BitmapScalingMode.Fant);
@@ -365,7 +886,7 @@ public partial class WallpaperDialog : Window
             StageCanvas.Children.Add(ghost);
         }
 
-        // 2. Render each active monitor cutout with crisp 100%-opacity clipped image layers + badge + in-monitor live preview checkbox
+        // 2. Render each active monitor cutout with crisp 100%-opacity clipped image layers in Z-order
         foreach (var mon in _monitors)
         {
             var monCopy = mon;
@@ -379,21 +900,18 @@ public partial class WallpaperDialog : Window
                 Height = Math.Max(20, mr.Height),
                 ClipToBounds = true,
                 Background = ThemeService.FrozenBrush(ThemeService.IsDarkActive ? "#12151E" : "#181C26"),
-                Cursor = FindLayerForMonitor(mon) != null ? Cursors.SizeAll : Cursors.Hand
+                Cursor = FindTopLayerForMonitor(mon) != null ? Cursors.SizeAll : Cursors.Hand
             };
             var clipGeo = new RectangleGeometry(new Rect(0, 0, monHost.Width, monHost.Height), 5, 5);
             clipGeo.Freeze();
             monHost.Clip = clipGeo;
 
-            // Clipped crisp image canvas inside this monitor (only layers targeting this monitor)
+            // Clipped crisp image canvas inside this monitor (respects AllowCrossScreen and layer Z-order)
             var monImgCanvas = new Canvas { Width = monHost.Width, Height = monHost.Height, IsHitTestVisible = false };
             bool monHasImg = false;
             foreach (var layer in _layers)
             {
-                if (!string.IsNullOrEmpty(layer.OwnerGdiName) &&
-                    !string.Equals(layer.OwnerGdiName, mon.GdiName, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                if (!layer.Bounds.IntersectsWith(mon.Bounds)) continue;
+                if (!WallpaperService.LayerAppliesToMonitor(layer, mon)) continue;
                 monHasImg = true;
                 var lr = DeskToCanvas(layer.Bounds);
                 var img = new Image
@@ -508,11 +1026,13 @@ public partial class WallpaperDialog : Window
             {
                 CloseMonitorContextMenu();
                 _selectedMonitor = monCopy;
-                var hitLayer = FindLayerForMonitor(monCopy);
+                var canvasPt = ev.GetPosition(StageCanvas);
+                var deskPt = CanvasToDesk(canvasPt);
+                var hitLayer = HitTestTopLayerAt(deskPt, monCopy) ?? FindTopLayerForMonitor(monCopy);
                 if (hitLayer != null)
                 {
                     _selectedLayer = hitLayer;
-                    StartMoveDrag(ev.GetPosition(StageCanvas));
+                    StartMoveDrag(canvasPt);
                 }
                 else
                 {
@@ -525,11 +1045,13 @@ public partial class WallpaperDialog : Window
             monHost.MouseRightButtonUp += (_, ev) =>
             {
                 _selectedMonitor = monCopy;
-                var hitLayer = FindLayerForMonitor(monCopy);
+                var canvasPt = ev.GetPosition(StageCanvas);
+                var deskPt = CanvasToDesk(canvasPt);
+                var hitLayer = HitTestTopLayerAt(deskPt, monCopy) ?? FindTopLayerForMonitor(monCopy);
                 if (hitLayer != null) _selectedLayer = hitLayer;
                 UpdateInspectorState();
                 RedrawStage();
-                OpenMonitorContextMenu(monCopy, ev.GetPosition(StageCanvas));
+                OpenMonitorContextMenu(monCopy, hitLayer, canvasPt);
                 ev.Handled = true;
             };
 
@@ -542,28 +1064,25 @@ public partial class WallpaperDialog : Window
             StageCanvas.Children.Add(frameBorder);
         }
 
-        // 3. Selected layer outline + interactive drag hit area + 4 corner resize handles
+        // 3. Selected layer outline + 4 corner resize handles (always on top for reliable grabbing)
         if (_selectedLayer != null)
         {
             var sr = DeskToCanvas(_selectedLayer.Bounds);
 
-            // Transparent drag surface over overflow area too (so user can grab image even outside monitor edges)
+            var accentHex = _selectedLayer.AllowCrossScreen ? "#10B981" : "#434AF9";
             var dragBox = new Border
             {
                 Width = Math.Max(12, sr.Width),
                 Height = Math.Max(12, sr.Height),
                 Background = Brushes.Transparent,
-                BorderBrush = ThemeService.FrozenBrush("#434AF9"),
-                BorderThickness = new Thickness(1.5),
-                Cursor = Cursors.SizeAll
+                BorderBrush = ThemeService.FrozenBrush(accentHex),
+                BorderThickness = new Thickness(1.6),
+                IsHitTestVisible = false
             };
-            // Let clicks on monitor checkboxes still pass through via HitTest only if outside monitors, OR keep dragBox non-occluding
-            dragBox.IsHitTestVisible = false;
             Canvas.SetLeft(dragBox, sr.Left);
             Canvas.SetTop(dragBox, sr.Top);
             StageCanvas.Children.Add(dragBox);
 
-            // Subtle dashed outline for crisp contrast on dark/light photos
             var dashBox = new Rectangle
             {
                 Width = Math.Max(12, sr.Width),
@@ -577,11 +1096,10 @@ public partial class WallpaperDialog : Window
             Canvas.SetTop(dashBox, sr.Top);
             StageCanvas.Children.Add(dashBox);
 
-            // 4 draggable corner handles (TL, TR, BL, BR)
-            AddCornerHandle("TL", sr.Left, sr.Top, Cursors.SizeNWSE);
-            AddCornerHandle("TR", sr.Right, sr.Top, Cursors.SizeNESW);
-            AddCornerHandle("BL", sr.Left, sr.Bottom, Cursors.SizeNESW);
-            AddCornerHandle("BR", sr.Right, sr.Bottom, Cursors.SizeNWSE);
+            AddCornerHandle("TL", sr.Left, sr.Top, Cursors.SizeNWSE, accentHex);
+            AddCornerHandle("TR", sr.Right, sr.Top, Cursors.SizeNESW, accentHex);
+            AddCornerHandle("BL", sr.Left, sr.Bottom, Cursors.SizeNESW, accentHex);
+            AddCornerHandle("BR", sr.Right, sr.Bottom, Cursors.SizeNWSE, accentHex);
         }
 
         // 4. Magnetic alignment guide lines (shown dynamically while snapping during drag/resize)
@@ -628,7 +1146,7 @@ public partial class WallpaperDialog : Window
         }
     }
 
-    private void AddCornerHandle(string cornerTag, double cx, double cy, Cursor cursor)
+    private void AddCornerHandle(string cornerTag, double cx, double cy, Cursor cursor, string accentHex)
     {
         var handle = new Border
         {
@@ -642,7 +1160,7 @@ public partial class WallpaperDialog : Window
                 Height = HandleSize,
                 CornerRadius = new CornerRadius(HandleSize / 2.0),
                 Background = Brushes.White,
-                BorderBrush = ThemeService.FrozenBrush("#434AF9"),
+                BorderBrush = ThemeService.FrozenBrush(accentHex),
                 BorderThickness = new Thickness(2),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
@@ -687,6 +1205,7 @@ public partial class WallpaperDialog : Window
     {
         if (_selectedLayer == null || (!_isDraggingMove && _resizeCorner == null)) return;
 
+        CancelReload();
         var cur = e.GetPosition(StageCanvas);
         double dxDesk = (cur.X - _dragStartCanvas.X) / _stageScale;
         double dyDesk = (cur.Y - _dragStartCanvas.Y) / _stageScale;
@@ -713,6 +1232,8 @@ public partial class WallpaperDialog : Window
                 _activeGuideX = null;
                 _activeGuideY = null;
             }
+            if (Math.Abs(dxDesk) > 1 || Math.Abs(dyDesk) > 1)
+                _selectedLayer.IsSystemCurrent = false;
         }
         else if (_resizeCorner != null)
         {
@@ -733,11 +1254,12 @@ public partial class WallpaperDialog : Window
             _selectedLayer.Y = res.Rect.Y;
             _selectedLayer.Width = res.Rect.Width;
             _selectedLayer.Height = res.Rect.Height;
+            _selectedLayer.IsSystemCurrent = false;
             _activeGuideX = res.GuideX;
             _activeGuideY = res.GuideY;
         }
 
-        UpdateInspectorState();
+        UpdateInspectorState(rebuildLayers: false);
         RedrawStage();
         SyncAllLiveOverlays();
     }
@@ -752,6 +1274,7 @@ public partial class WallpaperDialog : Window
         StageCanvas.MouseLeftButtonUp -= StageCanvas_DragEnd;
         if (StageCanvas.IsMouseCaptured) StageCanvas.ReleaseMouseCapture();
         ComputeDesktopBounds();
+        UpdateInspectorState(rebuildLayers: true);
         RedrawStage();
     }
 
@@ -769,24 +1292,25 @@ public partial class WallpaperDialog : Window
         _selectedLayer.Y = cy - newH / 2.0;
         _selectedLayer.Width = newW;
         _selectedLayer.Height = newH;
-        UpdateInspectorState();
+        _selectedLayer.IsSystemCurrent = false;
+        UpdateInspectorState(rebuildLayers: true);
         RedrawStage();
         SyncAllLiveOverlays();
         e.Handled = true;
     }
 
     // ==================== EXTERNAL DRAG-AND-DROP ONTO MONITOR ====================
-    private static string? ExtractDroppedImagePath(DragEventArgs e)
+    private static List<string> ExtractDroppedImagePaths(DragEventArgs e)
     {
-        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return null;
-        if (e.Data.GetData(DataFormats.FileDrop) is not string[] files || files.Length == 0) return null;
-        return files.FirstOrDefault(WallpaperService.IsSupportedImageFile);
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return new();
+        if (e.Data.GetData(DataFormats.FileDrop) is not string[] files || files.Length == 0) return new();
+        return files.Where(WallpaperService.IsSupportedImageFile).ToList();
     }
 
     private void Stage_DragOver(object sender, DragEventArgs e)
     {
-        string? imgPath = ExtractDroppedImagePath(e);
-        if (imgPath == null)
+        var paths = ExtractDroppedImagePaths(e);
+        if (paths.Count == 0)
         {
             e.Effects = DragDropEffects.None;
             e.Handled = true;
@@ -814,11 +1338,12 @@ public partial class WallpaperDialog : Window
         }
     }
 
-    private void Stage_Drop(object sender, DragEventArgs e)
+    private async void Stage_Drop(object sender, DragEventArgs e)
     {
         _dropHighlightGdi = null;
-        string? imgPath = ExtractDroppedImagePath(e);
-        if (imgPath == null)
+        e.Handled = true;
+        var paths = ExtractDroppedImagePaths(e);
+        if (paths.Count == 0)
         {
             RedrawStage();
             return;
@@ -826,13 +1351,18 @@ public partial class WallpaperDialog : Window
 
         var mon = HitTestMonitorAtCanvas(e.GetPosition(StageCanvas)) ?? _selectedMonitor ?? _monitors.FirstOrDefault();
         if (mon != null)
-            LoadImageOntoMonitor(imgPath, mon);
+        {
+            for (int i = 0; i < paths.Count; i++)
+                await LoadImageOntoMonitor(paths[i], mon, i == 0 ? AddImageMode.Smart : AddImageMode.NewLayer);
+        }
         else
+        {
             RedrawStage();
+        }
         e.Handled = true;
     }
 
-    // ==================== RIGHT-CLICK CONTEXT MENU FOR MONITOR ====================
+    // ==================== RIGHT-CLICK CONTEXT MENU FOR MONITOR & LAYER ====================
     private void CloseMonitorContextMenu()
     {
         if (_monitorContextPopup != null)
@@ -842,18 +1372,19 @@ public partial class WallpaperDialog : Window
         }
     }
 
-    private void OpenMonitorContextMenu(WallpaperMonitorInfo mon, Point stagePos)
+    private void OpenMonitorContextMenu(WallpaperMonitorInfo mon, WallpaperLayer? hitLayer, Point stagePos)
     {
         CloseMonitorContextMenu();
 
         var menuList = new StackPanel();
-        bool hasImg = FindLayerForMonitor(mon) != null;
 
-        Button MakeMenuItem(string text, Action onClick, bool danger = false)
+        Button MakeMenuItem(string text, Action onClick, bool danger = false, bool enabled = true)
         {
             var b = new Button
             {
                 Style = (Style)FindResource(danger ? "CardPopupDangerItemBtn" : "CardPopupMenuItemBtn"),
+                IsEnabled = enabled,
+                Opacity = enabled ? 1.0 : 0.42,
                 Content = new TextBlock
                 {
                     Text = text,
@@ -867,23 +1398,43 @@ public partial class WallpaperDialog : Window
             return b;
         }
 
-        menuList.Children.Add(MakeMenuItem(L10n.T("wp.upload"), () => BrowseImageForMonitor(mon)));
-        if (hasImg)
+        Border MakeDivider()
         {
-            menuList.Children.Add(MakeMenuItem(L10n.T("wp.fitCover"), () => { _selectedMonitor = mon; _selectedLayer = FindLayerForMonitor(mon); FitSelectedLayer(true); }));
-            menuList.Children.Add(MakeMenuItem(L10n.T("wp.fitContain"), () => { _selectedMonitor = mon; _selectedLayer = FindLayerForMonitor(mon); FitSelectedLayer(false); }));
-
             var div = new Border { Height = 1, Margin = new Thickness(4, 3, 4, 3) };
             div.SetResourceReference(Border.BackgroundProperty, "DividerBrush");
-            menuList.Children.Add(div);
+            return div;
+        }
 
-            menuList.Children.Add(MakeMenuItem(L10n.T("wp.clearMon"), () => ClearMonitorLayer(mon), danger: true));
+        menuList.Children.Add(MakeMenuItem(L10n.T("wp.replaceImg"), () => BrowseImageForMonitor(mon, AddImageMode.ReplaceMonitor)));
+        menuList.Children.Add(MakeMenuItem(L10n.T("wp.addLayerMenu"), () => BrowseImageForMonitor(mon, AddImageMode.NewLayer)));
+
+        if (hitLayer != null)
+        {
+            menuList.Children.Add(MakeDivider());
+            menuList.Children.Add(MakeMenuItem(
+                hitLayer.AllowCrossScreen ? L10n.T("wp.singleScreenMenu") : L10n.T("wp.crossScreenMenu"),
+                () => SetLayerCrossScreen(hitLayer, !hitLayer.AllowCrossScreen)));
+            menuList.Children.Add(MakeMenuItem(L10n.T("wp.fitCover"), () => { _selectedMonitor = mon; _selectedLayer = hitLayer; FitSelectedLayer(true); }));
+            menuList.Children.Add(MakeMenuItem(L10n.T("wp.fitContain"), () => { _selectedMonitor = mon; _selectedLayer = hitLayer; FitSelectedLayer(false); }));
+
+            if (_layers.Count > 1)
+            {
+                int idx = _layers.IndexOf(hitLayer);
+                menuList.Children.Add(MakeDivider());
+                menuList.Children.Add(MakeMenuItem(L10n.T("wp.moveTopMenu"), () => MoveLayerToEdge(hitLayer, toTop: true), enabled: idx < _layers.Count - 1));
+                menuList.Children.Add(MakeMenuItem(L10n.T("wp.moveUpMenu"), () => MoveLayerOrder(hitLayer, +1), enabled: idx < _layers.Count - 1));
+                menuList.Children.Add(MakeMenuItem(L10n.T("wp.moveDownMenu"), () => MoveLayerOrder(hitLayer, -1), enabled: idx > 0));
+                menuList.Children.Add(MakeMenuItem(L10n.T("wp.moveBottomMenu"), () => MoveLayerToEdge(hitLayer, toTop: false), enabled: idx > 0));
+            }
+
+            menuList.Children.Add(MakeDivider());
+            menuList.Children.Add(MakeMenuItem(L10n.T("wp.clearMon"), () => RemoveLayer(hitLayer), danger: true));
         }
 
         var trans = new TranslateTransform(0, -4);
         var card = new Border
         {
-            MinWidth = 152,
+            MinWidth = 176,
             CornerRadius = new CornerRadius(10),
             BorderThickness = new Thickness(1),
             Padding = new Thickness(4),
@@ -926,21 +1477,38 @@ public partial class WallpaperDialog : Window
     private void UploadBtn_Click(object sender, RoutedEventArgs e)
     {
         var mon = _selectedMonitor ?? _monitors.FirstOrDefault();
-        if (mon != null) BrowseImageForMonitor(mon);
+        if (mon != null) BrowseImageForMonitor(mon, AddImageMode.Smart);
+    }
+
+    private void AddLayerBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var mon = _selectedMonitor ?? _monitors.FirstOrDefault();
+        if (mon != null) BrowseImageForMonitor(mon, AddImageMode.NewLayer);
     }
 
     private void FitCover_Click(object sender, RoutedEventArgs e) => FitSelectedLayer(true);
     private void FitContain_Click(object sender, RoutedEventArgs e) => FitSelectedLayer(false);
-    private void ClearMon_Click(object sender, RoutedEventArgs e) => ClearMonitorLayer(_selectedMonitor);
+
+    private void ReloadCurrent_Click(object sender, RoutedEventArgs e)
+    {
+        _ = LoadCurrentWallpapersAsync(onlyIfEmpty: false);
+    }
 
     private void ClearAll_Click(object sender, RoutedEventArgs e)
     {
+        CancelReload();
         _layers.Clear();
         _selectedLayer = null;
         ComputeDesktopBounds();
         UpdateInspectorState();
         RedrawStage();
         SyncAllLiveOverlays();
+    }
+
+    private void CrossScreenCheckBox_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressCrossCheck || _selectedLayer == null) return;
+        SetLayerCrossScreen(_selectedLayer, CrossScreenCheckBox.IsChecked == true);
     }
 
     private void SnapCheckBox_Changed(object sender, RoutedEventArgs e)
@@ -959,22 +1527,31 @@ public partial class WallpaperDialog : Window
         SetMonitorLivePreview(_selectedMonitor, LivePreviewCheckBox.IsChecked == true);
     }
 
-    private void Apply_Click(object sender, RoutedEventArgs e)
+    private async void Apply_Click(object sender, RoutedEventArgs e)
     {
-        if (_layers.Count == 0) return;
+        if (_layers.Count == 0 || _applying) return;
+        CancelReload();
+        _applying = true;
+        IsEnabled = false;
         try
         {
-            ApplyBtn.IsEnabled = false;
-            int count = WallpaperService.ApplyWallpapers(_monitors, _layers);
-            AppliedMonitorCount = count;
-            CloseAllLiveOverlays();
-            CloseWithAnimation(true);
+            var result = await WallpaperService.ApplyAsync(_monitors, _layers);
+            AppliedMonitorCount = result.Applied;
+            if (result.Issues.Count > 0)
+            {
+                AppDialog.Alert(this, L10n.T("dlg.errorTitle"),
+                    L10n.F("wp.applyError", string.Join(Environment.NewLine, result.Issues)), AppDialogKind.Warning);
+                return;
+            }
         }
         catch (Exception ex)
         {
-            ApplyBtn.IsEnabled = true;
             AppDialog.Alert(this, L10n.T("dlg.errorTitle"), L10n.F("wp.applyError", ex.Message), AppDialogKind.Error);
+            return;
         }
+        finally { _applying = false; IsEnabled = true; }
+        CloseAllLiveOverlays();
+        CloseWithAnimation(true);
     }
 
     private void Header_MouseDown(object sender, MouseButtonEventArgs e)

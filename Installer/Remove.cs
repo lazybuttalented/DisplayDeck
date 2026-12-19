@@ -204,14 +204,16 @@ internal sealed class Remove
     // The helper only removes the one renamed image, never a folder or a wildcard.
     static void ReleaseImage(string detached, int wizardId)
     {
-        const string cleanup = @"-NoLogo -NoProfile -NonInteractive -Command ""$ErrorActionPreference='Stop';
-            $file=[IO.Path]::GetFullPath($env:DISPLAYDECK_IMAGE);
-            if ([IO.Path]::GetFileName($file) -notmatch '^DisplayDeck-Uninstall-[a-f0-9]{32}\.exe$') { exit 1 };
-            Wait-Process -Id ([int]$env:DISPLAYDECK_UI) -ErrorAction SilentlyContinue;
+        detached = Path.GetFullPath(detached);
+        if (wizardId <= 0 || !Regex.IsMatch(Path.GetFileName(detached), @"^DisplayDeck-Uninstall-[a-f0-9]{32}\.exe\z"))
+            throw new InvalidDataException();
+        // No file names are interpolated into the command. Only this final operation
+        // needs to outlive both processes mapped from the same executable.
+        const string cleanup = @"-NoLogo -NoProfile -NonInteractive -Command ""Wait-Process -Id ([int]$env:DISPLAYDECK_UI) -ErrorAction SilentlyContinue;
             for ($i=0; $i -lt 40; $i++) {
-                try { Remove-Item -LiteralPath $file -ErrorAction Stop; exit 0 }
+                try { [IO.File]::Delete($env:DISPLAYDECK_IMAGE); exit 0 }
                 catch { Start-Sleep -Milliseconds 250 }
-            }""";
+            }; exit 1""";
         var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe"),cleanup)
         {
             UseShellExecute=false, CreateNoWindow=true, WorkingDirectory=Environment.SystemDirectory

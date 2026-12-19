@@ -121,6 +121,8 @@ public partial class MainWindow : Window
             RegisterAllGlobalHotkeys(showConflictToast: false);
         };
 
+        L10n.RetrySave = error => AppDialog.Confirm(this, L10n.T("dlg.errorTitle"),
+            (L10n.IsEnglish ? "Settings could not be saved. Retry?\n" : "设置未能保存，是否重试？\n") + error.Message);
         SystemEvents.UserPreferenceChanged += OnSystemPreferenceChanged;
 
         // Initialize System Tray icon & menu
@@ -210,6 +212,12 @@ public partial class MainWindow : Window
 
     public void ExitApplication()
     {
+        if (_isApplyingProfile)
+        {
+            _exitAfterDisplaySwitch = true;
+            _ = _pendingSwitch?.Revert();
+            return;
+        }
         _allowRealExit = true;
         Close();
     }
@@ -219,8 +227,12 @@ public partial class MainWindow : Window
         try
         {
             if (delayMs > 0) await System.Threading.Tasks.Task.Delay(delayMs);
+            if (_isApplyingProfile || !L10n.Settings.ReloadColorProfilesOnStartup) return;
+            var paths = await System.Threading.Tasks.Task.Run(DisplayEngine.CaptureCurrentLayout);
+            if (_isApplyingProfile || !L10n.Settings.ReloadColorProfilesOnStartup) return;
+            var exactId = DisplayEngine.DetectMatchingProfileId(_customProfiles, paths);
             var matched = _customProfiles.FirstOrDefault(p =>
-                p.Id == _activeProfileId && p.IncludeBrightnessAndColor && p.Paths.Count > 0);
+                p.Id == exactId && p.IncludeBrightnessAndColor && p.Paths.Count > 0);
             int reloaded = await System.Threading.Tasks.Task.Run(() =>
                 MonitorControlService.ReloadColorProfilesOnStartup(matched?.Paths));
             if (reloaded > 0)
@@ -259,12 +271,19 @@ public partial class MainWindow : Window
             WindowPlacementService.TrimWorkingSetForTray();
             return;
         }
+        if (_isApplyingProfile)
+        {
+            e.Cancel = true;
+            ExitApplication();
+            return;
+        }
         base.OnClosing(e);
     }
 
     protected override void OnClosed(EventArgs e)
     {
         base.OnClosed(e);
+        L10n.RetrySave = null;
         SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;
         _displayChangeDebounceTimer.Stop();
         _resizeRelayoutTimer.Stop();
@@ -684,6 +703,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            _activeProfileId = null;
             TopStatusText.Text = L10n.F("status.error", ex.Message);
             StatusDot.Fill = ThemeService.FrozenBrush(Color.FromRgb(239, 68, 68));
         }

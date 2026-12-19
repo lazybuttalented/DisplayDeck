@@ -240,7 +240,15 @@ public static class ProfileStore
 
     public static List<DisplayProfile> ImportFromFile(string filePath)
     {
-        var loaded = ReadProfiles(filePath);
-        return loaded.Where(p => string.IsNullOrEmpty(p.SystemAction) && p.Paths.Count > 0).ToList();
+        if (new FileInfo(filePath).Length > 32 * 1024 * 1024)
+            throw new InvalidDataException(L10n.IsEnglish ? "Profile file exceeds 32 MB." : "配置文件超过 32 MB。");
+        var loaded = ReadProfiles(filePath).Where(p => string.IsNullOrEmpty(p.SystemAction)).ToList();
+        if (loaded.Count == 0 || loaded.Count > 4096 || loaded.Any(p =>
+            string.IsNullOrWhiteSpace(p.Name) || p.Paths.Count is 0 or > 128 ||
+            p.Paths.Any(x => x.SrcWidth == 0 || x.SrcHeight == 0 || x.Rotation > 4 ||
+                x.SavedBrightness is < 0 or > 100 || x.SourceAdapterPath == null ||
+                x.TargetAdapterPath == null || x.MonitorDevicePath == null || x.MonitorName == null)))
+            throw new InvalidDataException(L10n.IsEnglish ? "Invalid display profiles." : "显示配置内容无效。");
+        return loaded;
     }
 }

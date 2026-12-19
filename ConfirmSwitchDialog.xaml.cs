@@ -9,14 +9,14 @@ namespace DisplayDeck;
 
 public partial class ConfirmSwitchDialog : Window
 {
-    private const double TotalSeconds = 15.0;
-    private readonly DateTime _deadlineUtc;
+    private static readonly double TotalSeconds = DisplaySwitch.Timeout.TotalSeconds;
+    private readonly DisplaySwitch _change;
     private readonly DispatcherTimer _timer;
     private readonly Window? _anchorWindow;
     private double _trackFullWidth = 368;
     private bool _isClosing;
 
-    public ConfirmSwitchDialog(string profileName, Window? anchorWindow = null)
+    internal ConfirmSwitchDialog(string profileName, DisplaySwitch change, Window? anchorWindow = null)
     {
         InitializeComponent();
         _anchorWindow = anchorWindow;
@@ -26,8 +26,8 @@ public partial class ConfirmSwitchDialog : Window
         KeepBtn.Content = L10n.T("confirmSwitch.keep");
         RevertBtn.Content = L10n.T("confirmSwitch.revert");
 
-        _deadlineUtc = DateTime.UtcNow.AddSeconds(TotalSeconds);
-        CountdownText.Text = L10n.F("confirmSwitch.countdown", (int)TotalSeconds);
+        _change = change;
+        CountdownText.Text = L10n.F("confirmSwitch.countdown", (int)Math.Ceiling(Math.Max(0, change.Remaining)));
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         _timer.Tick += Timer_Tick;
@@ -70,19 +70,20 @@ public partial class ConfirmSwitchDialog : Window
     private void CloseWithAnimation(bool keep)
     {
         if (_isClosing) return;
+        if (keep) keep = _change.Keep();
+        if (!keep) _ = _change.Revert();
         _isClosing = true;
         _timer.Stop();
         AnimationHelper.AnimateDialogClose(DialogCard, DialogScale, () =>
         {
-            DialogResult = keep;
-            Close();
+            if (IsVisible) DialogResult = keep;
         });
     }
 
     private void Timer_Tick(object? sender, EventArgs e)
     {
-        double rem = (_deadlineUtc - DateTime.UtcNow).TotalSeconds;
-        if (rem <= 0)
+        double rem = _change.Remaining;
+        if (rem <= 0 || _change.Cancelled)
         {
             CloseWithAnimation(false);
             return;

@@ -448,7 +448,7 @@ public static class DisplayEngine
         return result;
     }
 
-    public static string ApplySystemPreset(string systemAction)
+    public static string ApplySystemPreset(string systemAction, Action? committed = null, Func<bool>? stopped = null)
     {
         switch (systemAction.ToLowerInvariant())
         {
@@ -456,12 +456,14 @@ public static class DisplayEngine
             {
                 int err = SetDisplayConfig(0, null, 0, null, SDC_APPLY | SDC_TOPOLOGY_EXTEND | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE);
                 if (err != 0) throw new InvalidOperationException($"SetDisplayConfig(EXTEND) failed ({err})");
+                committed?.Invoke();
                 return "Applied system Extend topology";
             }
             case "clone":
             {
                 int err = SetDisplayConfig(0, null, 0, null, SDC_APPLY | SDC_TOPOLOGY_CLONE | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE);
                 if (err != 0) throw new InvalidOperationException($"SetDisplayConfig(CLONE) failed ({err})");
+                committed?.Invoke();
                 return "Applied system Clone topology";
             }
             case "primary":
@@ -473,20 +475,21 @@ public static class DisplayEngine
                 {
                     int err = SetDisplayConfig(0, null, 0, null, SDC_APPLY | SDC_TOPOLOGY_INTERNAL | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE);
                     if (err != 0) throw new InvalidOperationException($"SetDisplayConfig(INTERNAL) failed ({err})");
+                    committed?.Invoke();
                     return "Applied Primary-only topology";
                 }
-                return ApplyLayout(new List<SavedPath> { primary });
+                return ApplyLayout([primary], committed: committed, stopped: stopped);
             }
             default:
                 throw new InvalidOperationException($"Unknown system action: {systemAction}");
         }
     }
 
-    public static string ApplyProfile(DisplayProfile profile)
+    public static string ApplyProfile(DisplayProfile profile, Action? committed = null, Func<bool>? stopped = null)
     {
         if (!string.IsNullOrEmpty(profile.SystemAction))
-            return ApplySystemPreset(profile.SystemAction);
-        return ApplyLayout(profile.Paths);
+            return ApplySystemPreset(profile.SystemAction, committed, stopped);
+        return ApplyLayout(profile.Paths, committed: committed, stopped: stopped);
     }
 
     internal class LiveTarget
@@ -509,7 +512,7 @@ public static class DisplayEngine
         Query(QDC_ONLY_ACTIVE_PATHS, out var activePaths, out var activeModes);
         foreach (var p in activePaths)
         {
-            string key = $"{p.targetInfo.adapterId.LowPart}:{p.targetInfo.id}";
+            string key = $"{p.targetInfo.adapterId.HighPart}:{p.targetInfo.adapterId.LowPart}:{p.targetInfo.id}";
             if (!seen.Add(key)) continue;
             var tn = GetTargetName(p.targetInfo.adapterId, p.targetInfo.id);
             list.Add(new LiveTarget
@@ -529,7 +532,7 @@ public static class DisplayEngine
         foreach (var p in allPaths)
         {
             if (!p.targetInfo.targetAvailable) continue;
-            string key = $"{p.targetInfo.adapterId.LowPart}:{p.targetInfo.id}";
+            string key = $"{p.targetInfo.adapterId.HighPart}:{p.targetInfo.adapterId.LowPart}:{p.targetInfo.id}";
             if (!seen.Add(key)) continue;
             var tn = GetTargetName(p.targetInfo.adapterId, p.targetInfo.id);
             list.Add(new LiveTarget
@@ -629,7 +632,7 @@ public static class DisplayEngine
         return true;
     }
 
-    public static string ApplyLayout(List<SavedPath> savedPaths, bool validateOnly = false)
+    public static string ApplyLayout(List<SavedPath> savedPaths, bool validateOnly = false, Action? committed = null, bool requireAll = false, Func<bool>? stopped = null)
     {
         if (savedPaths == null || savedPaths.Count == 0)
             throw new InvalidOperationException(L10n.IsEnglish ? "No display paths in this profile." : "配置中没有任何显示器路径。");
@@ -644,6 +647,10 @@ public static class DisplayEngine
 
         var resolved = ResolveLiveTargets(savedPaths, live);
 
+        if (requireAll && (resolved.Count != savedPaths.Count || resolved.Any(pair =>
+                !string.IsNullOrEmpty(pair.Sp.MonitorDevicePath) &&
+                !string.Equals(pair.Sp.MonitorDevicePath, pair.Live.MonitorDevicePath, StringComparison.OrdinalIgnoreCase))))
+            throw new InvalidOperationException(L10n.IsEnglish ? "Display topology changed." : "屏幕连接已变化。");
         if (resolved.Count == 0)
             throw new InvalidOperationException(L10n.IsEnglish
                 ? "None of the monitors saved in this profile are currently connected."
@@ -677,32 +684,65 @@ public static class DisplayEngine
         if (err != 0)
             throw new InvalidOperationException($"SetDisplayConfig failed (error {err})");
 
-        if (!validateOnly && hdrList1.Count > 0)
+        if (validateOnly) return "Validated";
+        committed?.Invoke();
+        Thread.Sleep(450);
+        Query(QDC_ONLY_ACTIVE_PATHS, out var postPaths, out _);
+        var active = postPaths.Select(p => new LiveTarget
         {
-            Thread.Sleep(450);
-            Query(QDC_ONLY_ACTIVE_PATHS, out var postPaths, out _);
-            foreach (var desired in hdrList1)
+            AdapterId = p.targetInfo.adapterId,
+            TargetId = p.targetInfo.id,
+            MonitorDevicePath = GetTargetName(p.targetInfo.adapterId, p.targetInfo.id).monitorDevicePath ?? ""
+        }).ToList();
+        var warnings = new List<string>();
+        if (resolved.Count < savedPaths.Count)
+            warnings.Add(L10n.IsEnglish ? "Some displays are disconnected" : "部分屏幕未连接");
+        var matches = hdrList1.Select(h => (h, Target: MatchHdr(h.Identity, active))).ToList();
+        foreach (var (desired, target) in matches)
+        {
+            if (stopped?.Invoke() == true) break;
+            if (target == null || matches.Count(m => m.Target == target) != 1)
             {
-                string desiredUid = ExtractUidToken(desired.MonitorDevicePath);
-                foreach (var pp in postPaths)
-                {
-                    var tn = GetTargetName(pp.targetInfo.adapterId, pp.targetInfo.id);
-                    bool match = (!string.IsNullOrEmpty(desiredUid) &&
-                                  string.Equals(ExtractUidToken(tn.monitorDevicePath ?? ""), desiredUid, StringComparison.OrdinalIgnoreCase))
-                                 || pp.targetInfo.id == desired.TargetId;
-                    if (match)
-                    {
-                        SetHdrState(pp.targetInfo.adapterId, pp.targetInfo.id, desired.HdrEnabled);
-                        break;
-                    }
-                }
+                warnings.Add($"{desired.Name}: HDR " + (L10n.IsEnglish ? "identity uncertain" : "设备不明确"));
+                continue;
             }
+            var current = GetHdrState(target.AdapterId, target.TargetId, out bool supported);
+            if (stopped?.Invoke() == true) break;
+            if (!supported && !desired.Enabled) continue;
+            if (!supported || (current != desired.Enabled && !SetHdrState(target.AdapterId, target.TargetId, desired.Enabled)))
+                warnings.Add($"{desired.Name}: HDR " + (!supported
+                    ? (L10n.IsEnglish ? "unavailable" : "不可用")
+                    : (L10n.IsEnglish ? "failed" : "设置失败")));
         }
-
+        if (warnings.Count > 0) throw new PartialDisplayException(string.Join("; ", warnings));
         return $"Applied ({resolved.Count} display path(s))";
     }
 
-    private static (DISPLAYCONFIG_PATH_INFO[] Paths, DISPLAYCONFIG_MODE_INFO[] Modes, List<SavedPath> HdrTargets) BuildConfigArrays(
+    internal sealed class PartialDisplayException(string message) : Exception(message);
+    private sealed record HdrRequest(LiveTarget Identity, bool Enabled, string Name);
+
+    internal static LiveTarget? MatchHdr(LiveTarget desired, List<LiveTarget> active)
+    {
+        static LiveTarget? Unique(List<LiveTarget> hits) => hits.Count == 1 ? hits[0] : null;
+        if (desired.MonitorDevicePath.Length > 0)
+        {
+            var exact = active.Where(t => string.Equals(t.MonitorDevicePath, desired.MonitorDevicePath,
+                StringComparison.OrdinalIgnoreCase)).ToList();
+            if (exact.Count > 0) return Unique(exact);
+            var uid = ExtractUidToken(desired.MonitorDevicePath);
+            if (uid.Length > 0)
+            {
+                var byUid = active.Where(t => string.Equals(ExtractUidToken(t.MonitorDevicePath), uid,
+                    StringComparison.OrdinalIgnoreCase) && string.Equals(ExtractModelToken(t.MonitorDevicePath),
+                    ExtractModelToken(desired.MonitorDevicePath), StringComparison.OrdinalIgnoreCase)).ToList();
+                if (byUid.Count > 0) return Unique(byUid);
+            }
+        }
+        return Unique(active.Where(t => t.AdapterId.EqualsLuid(desired.AdapterId) && t.TargetId == desired.TargetId &&
+            (t.MonitorDevicePath.Length == 0 || desired.MonitorDevicePath.Length == 0)).ToList());
+    }
+
+    private static (DISPLAYCONFIG_PATH_INFO[] Paths, DISPLAYCONFIG_MODE_INFO[] Modes, List<HdrRequest> HdrTargets) BuildConfigArrays(
         List<(SavedPath Sp, LiveTarget Live)> resolved,
         Dictionary<string, LUID> adapterMap,
         int offsetX,
@@ -713,7 +753,7 @@ public static class DisplayEngine
         var newPaths = new List<DISPLAYCONFIG_PATH_INFO>();
         var newModes = new List<DISPLAYCONFIG_MODE_INFO>();
         var srcModeMap = new Dictionary<string, uint>();
-        var hdrTargets = new List<SavedPath>();
+        var hdrTargets = new List<HdrRequest>();
 
         foreach (var (sp, lt) in resolved)
         {
@@ -835,77 +875,52 @@ public static class DisplayEngine
             }
 
             newPaths.Add(p);
-            hdrTargets.Add(sp);
+            hdrTargets.Add(new HdrRequest(new LiveTarget
+            {
+                AdapterId = tgtAdp, TargetId = tgtId, MonitorDevicePath = lt.MonitorDevicePath
+            }, sp.HdrEnabled, sp.MonitorName));
         }
 
         return (newPaths.ToArray(), newModes.ToArray(), hdrTargets);
     }
 
-    public static string? DetectMatchingProfileId(List<DisplayProfile> profiles, List<SavedPath>? preCapturedCurrent = null)
+    internal enum MatchKind { None, Similar, Ambiguous, Exact }
+
+    internal static (MatchKind Kind, string? Id) MatchProfiles(List<DisplayProfile> profiles, List<SavedPath> current)
     {
-        try
+        if (current.Count == 0 || current.Any(p => string.IsNullOrEmpty(p.MonitorDevicePath)))
+            return (MatchKind.None, null);
+        static SavedPath[] Ordered(List<SavedPath> paths) =>
+            paths.OrderBy(p => p.MonitorDevicePath, StringComparer.OrdinalIgnoreCase).ToArray();
+        static bool Cloned(SavedPath a, SavedPath b) => a.SourceId == b.SourceId &&
+            string.Equals(a.SourceAdapterPath, b.SourceAdapterPath, StringComparison.OrdinalIgnoreCase);
+        var live = Ordered(current);
+        if (live.Select(p => p.MonitorDevicePath).Distinct(StringComparer.OrdinalIgnoreCase).Count() != live.Length)
+            return (MatchKind.Ambiguous, null);
+        string? id = null;
+        bool similar = false;
+        foreach (var profile in profiles.Where(p => string.IsNullOrEmpty(p.SystemAction) && p.Paths.Count == live.Length))
         {
-            var current = preCapturedCurrent ?? CaptureCurrentLayout();
-            if (current.Count == 0) return null;
-
-            var curUids = current.Select(p => ExtractUidToken(p.MonitorDevicePath)).OrderBy(x => x).ToList();
-            int curSources = current.Select(p => $"{p.SourceAdapterPath}:{p.SourceId}").Distinct().Count();
-            var curPrimary = current.Where(p => p.SrcPosX == 0 && p.SrcPosY == 0)
-                .Select(p => ExtractUidToken(p.MonitorDevicePath)).OrderBy(x => x).ToList();
-
-            static List<string> BuildExactSignatures(List<SavedPath> paths) =>
-                paths.Select(p =>
-                    $"{ExtractUidToken(p.MonitorDevicePath)}|{p.Rotation}|{p.LogicalWidth}x{p.LogicalHeight}|{p.SrcPosX},{p.SrcPosY}|{(p.HdrEnabled ? 1 : 0)}|{(int)Math.Round(p.RefreshHz)}")
-                .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
-            var curExact = BuildExactSignatures(current);
-            var candidates = profiles.Where(p => string.IsNullOrEmpty(p.SystemAction) && p.Paths.Count > 0).ToList();
-
-            // Pass 1: Exact match including rotation, resolution, position, refresh rate & HDR state
-            foreach (var prof in candidates)
+            var saved = Ordered(profile.Paths);
+            if (!saved.Zip(live).All(pair => string.Equals(pair.First.MonitorDevicePath,
+                    pair.Second.MonitorDevicePath, StringComparison.OrdinalIgnoreCase))) continue;
+            similar = true;
+            if (!saved.Zip(live).All(pair =>
             {
-                if (prof.Paths.Count == current.Count &&
-                    BuildExactSignatures(prof.Paths).SequenceEqual(curExact, StringComparer.OrdinalIgnoreCase))
-                {
-                    return prof.Id;
-                }
-            }
-
-            // Pass 2: Match same monitors + rotation + resolution + HDR (allowing minor refresh rounding differences)
-            static List<string> BuildCoreSignatures(List<SavedPath> paths) =>
-                paths.Select(p =>
-                    $"{ExtractUidToken(p.MonitorDevicePath)}|{p.Rotation}|{p.LogicalWidth}x{p.LogicalHeight}|{(p.HdrEnabled ? 1 : 0)}")
-                .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
-            var curCore = BuildCoreSignatures(current);
-            foreach (var prof in candidates)
-            {
-                if (prof.Paths.Count == current.Count &&
-                    BuildCoreSignatures(prof.Paths).SequenceEqual(curCore, StringComparer.OrdinalIgnoreCase))
-                {
-                    return prof.Id;
-                }
-            }
-
-            // Pass 3: Fallback topology match (same UIDs, logical screen count, and primary monitor)
-            foreach (var prof in candidates)
-            {
-                var pUids = prof.Paths.Select(p => ExtractUidToken(p.MonitorDevicePath)).OrderBy(x => x).ToList();
-                int pSources = prof.Paths.Select(p => $"{p.SourceAdapterPath}:{p.SourceId}").Distinct().Count();
-                var pPrimary = prof.Paths.Where(p => p.SrcPosX == 0 && p.SrcPosY == 0)
-                    .Select(p => ExtractUidToken(p.MonitorDevicePath)).OrderBy(x => x).ToList();
-
-                if (curSources == pSources &&
-                    curUids.SequenceEqual(pUids, StringComparer.OrdinalIgnoreCase) &&
-                    curPrimary.SequenceEqual(pPrimary, StringComparer.OrdinalIgnoreCase))
-                {
-                    return prof.Id;
-                }
-            }
+                var (a, b) = pair;
+                return a.SrcPosX == b.SrcPosX && a.SrcPosY == b.SrcPosY && a.Rotation == b.Rotation &&
+                    a.SrcWidth == b.SrcWidth && a.SrcHeight == b.SrcHeight && a.HdrEnabled == b.HdrEnabled &&
+                    Math.Abs(a.RefreshHz - b.RefreshHz) <= 0.101;
+            })) continue;
+            if (Enumerable.Range(0, live.Length).Any(i => Enumerable.Range(0, i).Any(j =>
+                Cloned(live[i], live[j]) != Cloned(saved[i], saved[j])))) continue;
+            if (id != null) return (MatchKind.Ambiguous, null);
+            id = profile.Id;
         }
-        catch { }
-        return null;
+        if (id != null) return (MatchKind.Exact, id);
+        return (similar ? MatchKind.Similar : MatchKind.None, null);
     }
+
+    public static string? DetectMatchingProfileId(List<DisplayProfile> profiles, List<SavedPath>? preCapturedCurrent = null)
+        => MatchProfiles(profiles, preCapturedCurrent ?? CaptureCurrentLayout()).Id;
 }

@@ -99,40 +99,7 @@ public static class DisplayAlignService
         int newTargetLeft,
         int newTargetTop)
     {
-        var updated = currentPaths.Select(p => new SavedPath
-        {
-            MonitorName = p.MonitorName,
-            MonitorDevicePath = p.MonitorDevicePath,
-            SourceAdapterPath = p.SourceAdapterPath,
-            TargetAdapterPath = p.TargetAdapterPath,
-            SourceId = p.SourceId,
-            TargetId = p.TargetId,
-            SrcWidth = p.SrcWidth,
-            SrcHeight = p.SrcHeight,
-            SrcPosX = p.SrcPosX,
-            SrcPosY = p.SrcPosY,
-            SrcPixelFormat = p.SrcPixelFormat,
-            Rotation = p.Rotation,
-            Scaling = p.Scaling,
-            OutputTechnology = p.OutputTechnology,
-            RefreshNum = p.RefreshNum,
-            RefreshDen = p.RefreshDen,
-            ScanLineOrdering = p.ScanLineOrdering,
-            PixelRate = p.PixelRate,
-            HSyncNum = p.HSyncNum,
-            HSyncDen = p.HSyncDen,
-            VSyncNum = p.VSyncNum,
-            VSyncDen = p.VSyncDen,
-            ActiveCx = p.ActiveCx,
-            ActiveCy = p.ActiveCy,
-            TotalCx = p.TotalCx,
-            TotalCy = p.TotalCy,
-            VideoStandard = p.VideoStandard,
-            TargetScanLineOrdering = p.TargetScanLineOrdering,
-            HdrEnabled = p.HdrEnabled,
-            SavedBrightness = p.SavedBrightness,
-            SavedColorProfile = p.SavedColorProfile
-        }).ToList();
+        var updated = currentPaths.Select(p => p.Copy()).ToList();
 
         bool targetWasPrimary = oldTargetLeft == 0 && oldTargetTop == 0;
 
@@ -160,13 +127,21 @@ public static class DisplayAlignService
         return updated;
     }
 
-    public static string ApplyMonitorPosition(
-        WallpaperMonitorInfo targetMonitor,
-        int newLeft,
-        int newTop)
+    internal static void ApplyChecked(IReadOnlyList<WallpaperMonitorInfo> preview, List<SavedPath> original,
+        WallpaperMonitorInfo? target, int left, int top)
     {
-        var currentPaths = DisplayEngine.CaptureCurrentLayout();
-        var updated = BuildMovedPaths(currentPaths, targetMonitor.Left, targetMonitor.Top, newLeft, newTop);
-        return DisplayEngine.ApplyLayout(updated);
+        using var lease = new DisplayLease();
+        var fresh = WallpaperService.GetActiveMonitors();
+        var paths = DisplayEngine.CaptureCurrentLayout();
+        if (!WallpaperService.SameScreens(preview, fresh) ||
+            (target != null && !paths.Any(p => p.SrcPosX == target.Left && p.SrcPosY == target.Top)) ||
+            (target == null && !SameDevices(original, paths)))
+            throw new InvalidOperationException(L10n.IsEnglish ? "Displays changed. Review the updated preview." : "显示器已变化，请检查刷新后的预览。");
+        var updated = target == null ? original : BuildMovedPaths(paths, target.Left, target.Top, left, top);
+        DisplayEngine.ApplyLayout(updated, requireAll: true);
     }
+
+    internal static bool SameDevices(List<SavedPath> a, List<SavedPath> b) =>
+        a.Count == b.Count && a.All(x => !string.IsNullOrEmpty(x.MonitorDevicePath) &&
+            b.Count(y => string.Equals(x.MonitorDevicePath, y.MonitorDevicePath, StringComparison.OrdinalIgnoreCase)) == 1);
 }

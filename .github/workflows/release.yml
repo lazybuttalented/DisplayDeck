@@ -40,6 +40,9 @@ jobs:
           echo "version=$ver" >> $env:GITHUB_OUTPUT
           echo "numeric=$numeric" >> $env:GITHUB_OUTPUT
 
+      - name: Run core and WPF regression checks
+        run: dotnet run --project Tests/Checks.csproj -c Release
+
       - name: Build desktop app, portable edition and setup
         shell: pwsh
         env:

@@ -193,21 +193,46 @@ public static class L10n
         ["align.applyError"] = ("应用屏幕位置失败：{0}", "Failed to apply display position: {0}"),
 
         ["wp.title"] = ("桌面壁纸设置", "Desktop Wallpaper Studio"),
-        ["wp.sub"] = ("右键点击任意屏幕上传图片，或直接从外部拖入图片到目标屏幕；拖拽角标可缩放，拖拽画面可平移", "Right-click any screen or drop an image file onto it; drag corners to scale and drag image to pan"),
+        ["wp.sub"] = ("自动载入各屏当前壁纸；支持拖入多图、跨屏延伸与图层前后覆盖顺序调节，拖拽角标缩放、拖拽画面平移", "Auto-loads current wallpapers; supports multi-layer stacking, cross-screen spanning, corner scaling & panning"),
         ["wp.snapCheck"] = ("自动吸附（角落 / 中心 / 二分点）", "Magnetic snap (corners / center / midpoints)"),
+        ["wp.crossScreenCheck"] = ("允许此图层跨屏显示（延伸至相邻屏幕）", "Allow this layer to span across monitors"),
+        ["wp.crossScreenShort"] = ("跨屏", "Span"),
+        ["wp.crossScreenTip"] = ("切换此图层是否允许跨越多个屏幕显示", "Toggle whether this layer spans across neighboring displays"),
+        ["wp.singleScreenMenu"] = ("仅限所属屏幕显示", "Clip to Owner Screen Only"),
+        ["wp.crossScreenMenu"] = ("允许跨屏延伸显示", "Allow Cross-Screen Span"),
         ["wp.livePreviewCheck"] = ("在目标屏幕实时显示预览", "Live preview on target screen"),
         ["wp.livePreviewTarget"] = ("实时预览：{0}", "Live preview: {0}"),
         ["wp.liveOverlayBadge"] = ("DisplayDeck 壁纸实时预览", "DisplayDeck Live Wallpaper Preview"),
         ["wp.upload"] = ("上传图片...", "Upload Image..."),
-        ["wp.fitCover"] = ("填满当前屏幕", "Fill Screen (Cover)"),
-        ["wp.fitContain"] = ("完整适应屏幕", "Fit Inside (Contain)"),
-        ["wp.clearMon"] = ("清除此屏图片", "Clear Monitor Image"),
+        ["wp.replaceImg"] = ("替换此屏壁纸...", "Replace Monitor Wallpaper..."),
+        ["wp.addLayer"] = ("+ 新图层", "+ Layer"),
+        ["wp.addLayerMenu"] = ("作为新图层添加图片...", "Add Image as New Layer..."),
+        ["wp.fitCover"] = ("填满屏幕", "Fill (Cover)"),
+        ["wp.fitContain"] = ("完整适应", "Fit (Contain)"),
+        ["wp.clearMon"] = ("删除此图层", "Delete Layer"),
         ["wp.clearAll"] = ("清空全部", "Clear All"),
+        ["wp.reloadCurrent"] = ("载入当前壁纸", "Load Current"),
+        ["wp.layersHeader"] = ("图层顺序 ({0})", "Layers ({0})"),
+        ["wp.layersOrderHint"] = ("上方覆盖下方", "Top covers bottom"),
+        ["wp.layersEmpty"] = ("暂无图层，拖入或上传图片开始排版", "No layers yet. Drop or upload an image."),
+        ["wp.loadingCurrent"] = ("正在读取各屏幕当前壁纸...", "Loading current wallpapers..."),
+        ["wp.currentTag"] = ("屏 {0} · 当前壁纸", "Display {0} · Current"),
+        ["wp.currentSpanTag"] = ("全部屏幕 · 当前跨屏壁纸", "All Displays · Current Span"),
+        ["wp.screenTag"] = ("屏 {0}", "Display {0}"),
+        ["wp.spanScreensTag"] = ("跨屏 · 屏 {0}", "Span · {0}"),
+        ["wp.spanUnusedTag"] = ("跨屏", "Span"),
+        ["wp.moveUpTip"] = ("上移一层（更靠前覆盖）", "Move Up (Bring Forward)"),
+        ["wp.moveDownTip"] = ("下移一层（更靠后被覆盖）", "Move Down (Send Backward)"),
+        ["wp.moveUpMenu"] = ("上移一层", "Bring Forward"),
+        ["wp.moveDownMenu"] = ("下移一层", "Send Backward"),
+        ["wp.moveTopMenu"] = ("置于顶层（最前）", "Bring to Front"),
+        ["wp.moveBottomMenu"] = ("置于底层（最后）", "Send to Back"),
+        ["wp.deleteLayerTip"] = ("删除该图层", "Delete layer"),
         ["wp.apply"] = ("应用壁纸", "Apply Wallpaper"),
         ["wp.close"] = ("关闭", "Close"),
         ["wp.dropHint"] = ("拖入图片或右键上传", "Drop image or right-click"),
         ["wp.selectedMon"] = ("当前目标：{0} ({1}×{2})", "Target: {0} ({1}×{2})"),
-        ["wp.noImageHint"] = ("请先右键点击屏幕或拖入一张图片", "Right-click a screen or drop an image first"),
+        ["wp.noImageHint"] = ("右键点击屏幕或拖入图片，支持跨屏延伸与图层排序", "Right-click a screen or drop images; supports cross-screen & layer order"),
         ["wp.browseTitle"] = ("选择壁纸图片", "Select Wallpaper Image"),
         ["wp.appliedToast"] = ("已为 {0} 块屏幕应用新壁纸", "Applied wallpaper to {0} display(s)"),
         ["wp.applyError"] = ("应用壁纸失败：{0}", "Failed to apply wallpaper: {0}"),
@@ -383,16 +408,23 @@ public static class L10n
         Save();
     }
 
-    public static void Save()
+    internal static Func<Exception, bool>? RetrySave { get; set; }
+
+    public static bool Save()
     {
-        try
+        do
         {
-            ProfileStore.WriteAllTextAtomic(SettingsPath, JsonSerializer.Serialize(Settings, JsonOpts));
-        }
-        catch (Exception ex)
-        {
-            ProfileStore.Log($"Failed to save settings.json: {ex.Message}");
-        }
+            try
+            {
+                ProfileStore.WriteAllTextAtomic(SettingsPath, JsonSerializer.Serialize(Settings, JsonOpts));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                ProfileStore.Log($"Failed to save settings.json: {ex.Message}");
+                if (RetrySave?.Invoke(ex) != true) return false;
+            }
+        } while (true);
     }
 
     public static string T(string key)

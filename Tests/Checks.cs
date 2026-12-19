@@ -12,7 +12,7 @@ using DisplayDeck;
 using DisplayDeck.Models;
 using DisplayDeck.Services;
 
-internal static class Checks
+internal static partial class Checks
 {
     static void Assert(bool success, string name)
     {
@@ -169,6 +169,41 @@ internal static class Checks
         Assert(Math.Abs(resized.Rect.Left) < 0.01 && Math.Abs(resized.Rect.Top) < 0.01 && Math.Abs(resized.Rect.Width / resized.Rect.Height - 2.0) < 0.001,
             "wallpaper corner resize locks aspect ratio and opposite anchor");
 
+        // 7b. Wallpaper cross-screen spanning, Windows position rect, and layer Z-order
+        var mon1 = new WallpaperMonitorInfo { Index = 1, GdiName = @"\\.\DISPLAY1", Left = -3840, Top = 0, Right = 0, Bottom = 2160 };
+        var mon2 = new WallpaperMonitorInfo { Index = 2, GdiName = @"\\.\DISPLAY2", Left = 0, Top = 0, Right = 3840, Bottom = 2160, IsPrimary = true };
+        var mon3 = new WallpaperMonitorInfo { Index = 3, GdiName = @"\\.\DISPLAY3", Left = 3840, Top = -840, Right = 6000, Bottom = 3000 };
+        var threeMons = new List<WallpaperMonitorInfo> { mon1, mon2, mon3 };
+
+        var layerA = new WallpaperLayer { OwnerGdiName = mon1.GdiName, AllowCrossScreen = false, X = -3840, Y = 0, Width = 5000, Height = 2160 };
+        var layerB = new WallpaperLayer { OwnerGdiName = mon2.GdiName, AllowCrossScreen = false, X = 0, Y = 0, Width = 3840, Height = 2160 };
+        var layerC = new WallpaperLayer { OwnerGdiName = mon3.GdiName, AllowCrossScreen = true, X = 2800, Y = -400, Width = 3200, Height = 3000 };
+
+        Assert(WallpaperService.LayerAppliesToMonitor(layerA, mon1) && !WallpaperService.LayerAppliesToMonitor(layerA, mon2),
+            "single-screen wallpaper clips to owner monitor even when overhanging");
+        layerA.AllowCrossScreen = true;
+        Assert(WallpaperService.LayerAppliesToMonitor(layerA, mon1) && WallpaperService.LayerAppliesToMonitor(layerA, mon2) && !WallpaperService.LayerAppliesToMonitor(layerA, mon3),
+            "cross-screen wallpaper spans into adjacent intersecting monitor");
+        Assert(WallpaperService.GetCoveredMonitors(layerC, threeMons).Select(m => m.Index).SequenceEqual([2, 3]),
+            "cross-screen monitor 3 layer covers displays 2 and 3");
+
+        var zLayers = new List<WallpaperLayer> { layerB, layerC, layerA };
+        Assert(WallpaperService.MoveLayerOrder(zLayers, layerB, +1) && zLayers[1] == layerB && zLayers[2] == layerA,
+            "layer move up advances z-order by one");
+        Assert(WallpaperService.MoveLayerToEdge(zLayers, layerB, toTop: true) && zLayers[^1] == layerB,
+            "layer move to top brings layer to front");
+        Assert(WallpaperService.MoveLayerToEdge(zLayers, layerB, toTop: false) && zLayers[0] == layerB,
+            "layer move to bottom sends layer to back");
+
+        var posCenter = WallpaperService.ComputeWindowsPositionRect(mon2.Bounds, 1000, 500, 0);
+        Assert(Math.Abs(posCenter.Left - 1420) < 0.01 && Math.Abs(posCenter.Top - 830) < 0.01 && Math.Abs(posCenter.Width - 1000) < 0.01,
+            "windows DWPOS_CENTER centers native image size");
+        var posFit = WallpaperService.ComputeWindowsPositionRect(mon2.Bounds, 1000, 1000, 3);
+        Assert(Math.Abs(posFit.Height - 2160) < 0.01 && Math.Abs(posFit.Width - 2160) < 0.01,
+            "windows DWPOS_FIT fits image cleanly inside monitor");
+        var posStretch = WallpaperService.ComputeWindowsPositionRect(mon2.Bounds, 1000, 1000, 2);
+        Assert(posStretch == mon2.Bounds, "windows DWPOS_STRETCH fills monitor bounds exactly");
+
         // 8. Display alignment ruler math (vertical 16:9 + 9:16, horizontal stacked, inverse tick & cloned primary normalization)
         var refLand = new Rect(0, 0, 3840, 2160);
         var tgtPort = new Rect(3840, -1117, 2160, 3840);
@@ -202,6 +237,7 @@ internal static class Checks
     static void Main()
     {
         RunCoreLogicChecks();
+        RunRegressionChecks();
 
         var dir = Path.Combine(AppContext.BaseDirectory,"test-"+Guid.NewGuid().ToString("N"));
         var marker = Path.Combine(AppContext.BaseDirectory,"DisplayDeck.data-path");
@@ -209,6 +245,7 @@ internal static class Checks
         try
         {
             Assert(ProfileStore.DataDir == dir, "installed custom data path");
+            RunFileChecks(dir);
             var p = new DisplayProfile { Name = "A", Paths = [new SavedPath { SourceId=42 }] };
             ProfileStore.SaveCustomProfiles([p, .. ProfileStore.GetUniversalPresets()]);
             Assert(ProfileStore.LoadCustomProfiles().Single().Paths.Single().SourceId == 42, "round trip without presets");
@@ -252,6 +289,7 @@ internal static class Checks
             var app = new App();
             app.InitializeComponent();
             var w = new MainWindow([p]);
+            RunWallpaperUiChecks(dir);
             foreach(var item in new[]{("zh","查看版本号","light"),("en","Show version","dark")})
             {
                 L10n.Settings.Language = item.Item1;

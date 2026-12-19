@@ -681,91 +681,146 @@ public partial class MainWindow
     }
 
     // ==================== PROFILE ACTIONS (WITH 15s ROLLBACK + BRIGHTNESS/ICM LINKAGE) ====================
+    internal static List<string> FilterImportedHotkeys(List<DisplayProfile> imported, Func<uint, uint, bool> conflicts)
+    {
+        var seen = new HashSet<(uint Mods, uint Vk)>();
+        var unbound = new List<string>();
+        foreach (var item in imported.Where(p => p.HotkeyVk != 0))
+        {
+            uint mods = item.HotkeyMods, vk = item.HotkeyVk;
+            if (vk <= 254 && (mods & ~15u) == 0 &&
+                WindowPlacementService.IsValidGlobalHotkey(mods, KeyInterop.KeyFromVirtualKey((int)vk)) &&
+                !conflicts(mods, vk) && seen.Add((mods, vk))) continue;
+            unbound.Add(item.Name);
+            item.HotkeyVk = item.HotkeyMods = 0;
+        }
+        return unbound;
+    }
+
+    private DisplaySwitch? _pendingSwitch;
+
     private async void ApplyProfile(DisplayProfile prof)
     {
         if (_isApplyingProfile) return;
         _isApplyingProfile = true;
+        DisplayLease? lease = null;
+        var mediaGate = new object();
+        List<SavedPath>? snapshot = null;
+        var issues = new List<string>();
+        bool reverted = false;
+        Exception? failure = null;
 
-        List<SavedPath>? beforeSnapshot = null;
+        void Restore()
+        {
+            var errors = new List<string>();
+            try { DisplayEngine.ApplyLayout(snapshot!, requireAll: true); }
+            catch (DisplayEngine.PartialDisplayException ex) { errors.Add(ex.Message); }
+            if (prof.IncludeBrightnessAndColor)
+            {
+                lock (mediaGate)
+                    errors.AddRange(MonitorControlService.ApplySavedBrightnessAndColor(snapshot!).Issues);
+            }
+            if (errors.Count > 0) throw new InvalidOperationException(string.Join("; ", errors));
+        }
+
         try
         {
-            bool needRollbackSnapshot = L10n.Settings.ConfirmDisplaySwitch;
-            if (needRollbackSnapshot)
+            lease = new DisplayLease();
+            if (L10n.Settings.ConfirmDisplaySwitch)
             {
-                beforeSnapshot = await Task.Run(() =>
+                snapshot = await Task.Run(() =>
                 {
-                    var snap = DisplayEngine.CaptureCurrentLayout();
+                    var paths = DisplayEngine.CaptureCurrentLayout();
                     if (prof.IncludeBrightnessAndColor)
-                        MonitorControlService.CaptureBrightnessAndColorIntoPaths(snap);
-                    return snap;
+                        MonitorControlService.CaptureBrightnessAndColorIntoPaths(paths);
+                    return paths;
                 });
+                if (snapshot.Count == 0)
+                    throw new InvalidOperationException(L10n.IsEnglish ? "Cannot capture the original layout." : "无法获取原始布局，已停止切换。");
+                _pendingSwitch = new DisplaySwitch(Restore, TimeProvider.System);
             }
+            if (_exitAfterDisplaySwitch) return;
+            var change = _pendingSwitch;
+            _suppressDisplayChangeUntilUtc = DateTime.UtcNow.AddSeconds(3);
+            try
+            {
+                string msg = await Task.Run(() => DisplayEngine.ApplyProfile(prof,
+                    change == null ? null : change.Commit, () => change?.Cancelled == true));
+                ProfileStore.Log($"[GUI Apply] {prof.Name}: {msg}");
+            }
+            catch (DisplayEngine.PartialDisplayException ex) { issues.Add(ex.Message); }
 
-            _suppressDisplayChangeUntilUtc = DateTime.UtcNow.AddSeconds(3.0);
-            string msg = await Task.Run(() => DisplayEngine.ApplyProfile(prof));
-            ProfileStore.Log($"[GUI Apply] {prof.Name}: {msg}");
-
-            int mediaApplied = 0;
-            if (prof.IncludeBrightnessAndColor && prof.Paths.Count > 0)
+            int applied = 0;
+            if (prof.IncludeBrightnessAndColor && prof.Paths.Count > 0 && change?.Cancelled != true)
             {
                 await Task.Delay(550);
-                mediaApplied = await Task.Run(() => MonitorControlService.ApplySavedBrightnessAndColor(prof.Paths));
-                if (mediaApplied > 0)
-                    ProfileStore.Log($"[GUI Apply] Synced {mediaApplied} brightness/color setting(s) for '{prof.Name}'");
-            }
-            else
-            {
-                await Task.Delay(350);
-            }
-
-            InvalidateMonitorCache();
-            RefreshAll();
-            if (MonitorsView.Visibility != Visibility.Visible)
-                _ = PrewarmMonitorCacheAsync(delayMs: 300);
-
-            // 15-second safety confirmation & automatic rollback net
-            if (needRollbackSnapshot && beforeSnapshot != null && beforeSnapshot.Count > 0)
-            {
-                var confirmDlg = new ConfirmSwitchDialog(prof.Name, this);
-                if (IsVisible && WindowState != WindowState.Minimized)
-                    confirmDlg.Owner = this;
-                bool keep = confirmDlg.ShowDialog() == true;
-                if (!keep)
+                var media = await Task.Run(() =>
                 {
-                    _suppressDisplayChangeUntilUtc = DateTime.UtcNow.AddSeconds(3.0);
-                    await Task.Run(() =>
-                    {
-                        DisplayEngine.ApplyLayout(beforeSnapshot);
-                        if (prof.IncludeBrightnessAndColor)
-                        {
-                            System.Threading.Thread.Sleep(550);
-                            MonitorControlService.ApplySavedBrightnessAndColor(beforeSnapshot);
-                        }
-                    });
-                    ProfileStore.Log($"[GUI Rollback] Reverted '{prof.Name}' back to previous layout");
-                    await Task.Delay(350);
-                    InvalidateMonitorCache();
-                    RefreshAll();
-                    if (MonitorsView.Visibility != Visibility.Visible)
-                        _ = PrewarmMonitorCacheAsync(delayMs: 300);
-                    ShowToast(L10n.T("toast.reverted"));
-                    return;
-                }
+                    lock (mediaGate)
+                        return MonitorControlService.ApplySavedBrightnessAndColor(prof.Paths, () => change?.Cancelled == true);
+                });
+                applied = media.Applied;
+                issues.AddRange(media.Issues);
             }
-
-            ShowToast(mediaApplied > 0
-                ? $"{L10n.F("toast.applied", prof.Name)} · {L10n.T("toast.brightColorApplied")}"
-                : L10n.F("toast.applied", prof.Name));
+            if (change != null)
+            {
+                if (!change.Cancelled && change.Remaining > 0)
+                {
+                    var dialog = new ConfirmSwitchDialog(prof.Name, change, this);
+                    if (IsVisible && WindowState != WindowState.Minimized) dialog.Owner = this;
+                    reverted = dialog.ShowDialog() != true;
+                }
+                else reverted = true;
+            }
+            if (!reverted && issues.Count == 0)
+                ShowToast(L10n.F("toast.applied", prof.Name) + (applied > 0
+                    ? (L10n.IsEnglish ? $" · {applied} monitor settings" : $" · 已同步 {applied} 项显示器设置") : ""));
         }
-        catch (Exception ex)
-        {
-            ProfileStore.Log($"[GUI Apply ERROR] {prof.Name}: {ex.Message}");
-            AppDialog.Alert(this, L10n.T("dlg.errorTitle"), ex.Message, AppDialogKind.Error);
-        }
+        catch (Exception ex) { failure = ex; }
         finally
         {
-            _isApplyingProfile = false;
-            if (_exitAfterDisplaySwitch) ExitApplication();
+            try
+            {
+                if ((failure != null || reverted || _pendingSwitch?.Cancelled == true) && _pendingSwitch != null)
+                {
+                    try { await _pendingSwitch.Revert(); }
+                    catch (Exception ex)
+                    {
+                        Exception? problem = ex;
+                        ProfileStore.Log($"[Rollback] {ex.Message}");
+                        while (AppDialog.Confirm(this, L10n.T("dlg.errorTitle"),
+                            (L10n.IsEnglish ? "Restore incomplete. Retry?\n" : "恢复未完成，是否重试？\n") + problem.Message))
+                        {
+                            try { await Task.Run(Restore); problem = null; break; }
+                            catch (Exception retry) { problem = retry; }
+                        }
+                        if (problem != null) { failure = problem; reverted = false; }
+                    }
+                }
+                if (failure != null)
+                {
+                    ProfileStore.Log($"[GUI Apply ERROR] {failure.Message}");
+                    AppDialog.Alert(this, L10n.T("dlg.errorTitle"), failure.Message, AppDialogKind.Error);
+                }
+                else if (reverted) ShowToast(L10n.T("toast.reverted"));
+                else if (issues.Count > 0)
+                {
+                    ProfileStore.Log("[Partial] " + string.Join("; ", issues));
+                    AppDialog.Alert(this, L10n.IsEnglish ? "Partially applied" : "部分设置未生效",
+                        string.Join(Environment.NewLine, issues), AppDialogKind.Warning);
+                }
+                InvalidateMonitorCache();
+                RefreshAll();
+                if (MonitorsView.Visibility != Visibility.Visible) _ = PrewarmMonitorCacheAsync(300);
+            }
+            finally
+            {
+                _pendingSwitch?.Dispose();
+                _pendingSwitch = null;
+                lease?.Dispose();
+                _isApplyingProfile = false;
+                if (_exitAfterDisplaySwitch) ExitApplication();
+            }
         }
     }
 
@@ -992,6 +1047,7 @@ public partial class MainWindow
             {
                 var imported = ProfileStore.ImportFromFile(ofd.FileName);
                 int added = 0;
+                var unbound = FilterImportedHotkeys(imported, (mods, key) => FindInternalHotkeyConflict(mods, key) != null);
                 foreach (var item in imported)
                 {
                     item.Id = "custom-" + Guid.NewGuid().ToString("N")[..8];
@@ -1004,6 +1060,11 @@ public partial class MainWindow
                 RegisterAllGlobalHotkeys(showConflictToast: false);
                 RefreshAll();
                 ShowToast(L10n.F("toast.imported", added));
+                unbound.AddRange(imported.Where(p => p.HotkeyVk != 0 && !_hotkeyIdToProfileId.ContainsValue(p.Id))
+                    .Select(p => p.Name));
+                if (unbound.Count > 0)
+                    AppDialog.Alert(this, L10n.IsEnglish ? "Unassigned shortcuts" : "以下配置的快捷键未绑定",
+                        string.Join(Environment.NewLine, unbound), AppDialogKind.Warning);
             }
             catch (Exception ex)
             {

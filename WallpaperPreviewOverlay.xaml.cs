@@ -86,12 +86,10 @@ public partial class WallpaperPreviewOverlay : Window
         double scaleY = canvasH / Monitor.Height;
 
         var activeIds = new HashSet<string>();
+        int zIndex = 0;
         foreach (var layer in layers)
         {
-            if (!string.IsNullOrEmpty(layer.OwnerGdiName) &&
-                !string.Equals(layer.OwnerGdiName, Monitor.GdiName, StringComparison.OrdinalIgnoreCase))
-                continue;
-            if (!layer.Bounds.IntersectsWith(Monitor.Bounds)) continue;
+            if (!WallpaperService.LayerAppliesToMonitor(layer, Monitor)) continue;
             activeIds.Add(layer.Id);
 
             if (!_layerImages.TryGetValue(layer.Id, out var img))
@@ -111,6 +109,7 @@ public partial class WallpaperPreviewOverlay : Window
                 img.Source = layer.Image;
             }
 
+            Panel.SetZIndex(img, zIndex++);
             img.Width = Math.Max(1, layer.Width * scaleX);
             img.Height = Math.Max(1, layer.Height * scaleY);
             Canvas.SetLeft(img, (layer.X - Monitor.Left) * scaleX);
